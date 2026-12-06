@@ -67,9 +67,9 @@ fun discoverCameraLenses(
             val ratio = focal / referenceFocalLength.coerceAtLeast(0.1f)
             if (ratio in 0.15f..4.5f && abs(ratio - 1f) > 0.12f) {
                 val label = when {
-                    ratio < 0.88f -> "\${formatRatio(ratio)}× · Ультраширик"
-                    ratio > 1.25f -> "\${formatRatio(ratio)}× · Телефото"
-                    else -> "\${formatRatio(ratio)}× · Доп. модуль"
+                    ratio < 0.88f -> "${formatRatio(ratio)}× · Ультраширик"
+                    ratio > 1.25f -> "${formatRatio(ratio)}× · Телефото"
+                    else -> "${formatRatio(ratio)}× · Доп. модуль"
                 }
                 result += CameraLensOption(
                     key = "physical-$physicalId",
@@ -95,9 +95,9 @@ fun discoverCameraLenses(
             ?.firstOrNull()
         val ratio = if (focal != null) focal / referenceFocalLength.coerceAtLeast(0.1f) else 1f
         val label = when {
-            ratio < 0.88f -> "\${formatRatio(ratio)}× · Ультраширик"
-            ratio > 1.25f -> "\${formatRatio(ratio)}× · Телефото"
-            else -> "Дополнительная камера \${index + 1}"
+            ratio < 0.88f -> "${formatRatio(ratio)}× · Ультраширик"
+            ratio > 1.25f -> "${formatRatio(ratio)}× · Телефото"
+            else -> "Дополнительная камера ${index + 1}"
         }
         result += CameraLensOption(
             key = "standalone-$id",
@@ -121,7 +121,7 @@ fun discoverCameraLenses(
         if (minimum in 0.35f..0.92f) {
             result += CameraLensOption(
                 key = "logical-wide",
-                label = "\${formatRatio(minimum)}× · Ультраширик (авто)",
+                label = "${formatRatio(minimum)}× · Ультраширик (авто)",
                 facing = facing,
                 selector = logicalInfo.cameraSelector,
                 logicalCameraId = logicalId,

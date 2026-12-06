@@ -255,7 +255,7 @@ private fun CameraTrackerScreen(
     LaunchedEffect(context) {
         runCatching { awaitCameraProvider(context) }
             .onSuccess { provider = it }
-            .onFailure { cameraError = "Не удалось открыть CameraX: \${it.localizedMessage ?: "ошибка"}" }
+            .onFailure { cameraError = "Не удалось открыть CameraX: ${it.localizedMessage ?: "ошибка"}" }
     }
 
     LaunchedEffect(provider, facing) {
@@ -348,7 +348,7 @@ private fun CameraTrackerScreen(
             }
             cameraError = null
         } catch (error: Exception) {
-            cameraError = "Не удалось запустить этот модуль: \${error.localizedMessage ?: "CameraX"}"
+            cameraError = "Не удалось запустить этот модуль: ${error.localizedMessage ?: "CameraX"}"
         }
 
         try {
@@ -374,7 +374,7 @@ private fun CameraTrackerScreen(
         android.graphics.Color.colorToHSV(sampled, hsv)
         val seed = TrackSeed(
             id = SystemClock.elapsedRealtimeNanos(),
-            name = "Цвет \${targets.size + 1}",
+            name = "Цвет ${targets.size + 1}",
             colorArgb = sampled,
             hue = hsv[0],
             saturation = hsv[1],
@@ -384,7 +384,7 @@ private fun CameraTrackerScreen(
         )
         targets = targets + seed
         engine.setTargets(targets)
-        hint = "\${seed.name} добавлен · ищу похожую область рядом с точкой"
+        hint = "${seed.name} добавлен · ищу похожую область рядом с точкой"
     }
 
     fun removeTarget(id: Long) {
@@ -764,14 +764,14 @@ private fun CameraPage(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(seed.name, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "\${hexColor(seed.colorArgb)} · \${if (result?.visible == true) "найден" else "поиск"}",
+                                "${hexColor(seed.colorArgb)} · ${if (result?.visible == true) "найден" else "поиск"}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         if (result?.visible == true) {
                             Text(
-                                "\${(result.confidence * 100).toInt()}%",
+                                "${(result.confidence * 100).toInt()}%",
                                 color = MaterialTheme.colorScheme.primary,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold
@@ -884,7 +884,7 @@ private fun SettingsPage(
         ) {
             SettingSlider(
                 title = "Допуск оттенка",
-                valueText = "\${settings.hueTolerance.toInt()}°",
+                valueText = "${settings.hueTolerance.toInt()}°",
                 description = "Насколько может отличаться сам цветовой тон. Меньше — строже.",
                 value = settings.hueTolerance,
                 range = 2f..35f,
@@ -923,7 +923,7 @@ private fun SettingsPage(
         ) {
             SettingSlider(
                 title = "Сглаживание движения",
-                valueText = "\${(settings.smoothing * 100).toInt()}%",
+                valueText = "${(settings.smoothing * 100).toInt()}%",
                 description = "Больше — плавнее, но с небольшим запаздыванием.",
                 value = settings.smoothing,
                 range = 0f..0.90f,
@@ -931,7 +931,7 @@ private fun SettingsPage(
             )
             SettingSlider(
                 title = "Радиус поиска",
-                valueText = "\${(settings.searchRadius * 100).toInt()}%",
+                valueText = "${(settings.searchRadius * 100).toInt()}%",
                 description = "Размер области рядом с прошлой позицией, где ищется тот же цвет.",
                 value = settings.searchRadius,
                 range = 0.08f..0.50f,
