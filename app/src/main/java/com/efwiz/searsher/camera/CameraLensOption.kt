@@ -160,11 +160,13 @@ fun availableAnalysisResolutions(
         .flatMap { map ->
             (map.getOutputSizes(ImageFormat.YUV_420_888) ?: emptyArray()).asSequence()
         }
-        .filter { it.width >= 320 && it.height >= 240 && it.width <= 1920 && it.height <= 1080 }
+        .filter { it.width >= 160 && it.height >= 120 && it.width <= 1920 && it.height <= 1080 }
         .distinctBy { it.width to it.height }
         .toList()
 
     val preferred = listOf(
+        160 to 120,
+        176 to 144,
         320 to 240,
         640 to 480,
         854 to 480,
@@ -175,6 +177,11 @@ fun availableAnalysisResolutions(
     val selected = preferred.mapNotNull { (width, height) ->
         reported.firstOrNull { it.width == width && it.height == height }
     }.toMutableList()
+
+    // Preserve other camera-reported low-size streams for devices exposing unusual YUV modes.
+    reported.filter { it.width < 320 || it.height < 240 }
+        .sortedBy { it.width.toLong() * it.height }
+        .forEach { size -> if (selected.none { it.width == size.width && it.height == size.height }) selected += size }
 
     if (selected.isEmpty()) {
         selected += reported

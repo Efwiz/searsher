@@ -92,6 +92,18 @@ private data class TrackMemory(
  * when all active targets are selected regions.
  */
 class ColorTrackingEngine {
+    private val nativeTracker = runCatching { NativeTracker() }.getOrNull()
+    val gpuAvailable: Boolean get() = nativeTracker?.gpuAvailable == true
+    val cpuBackendInfo: String
+        get() = if (nativeTracker?.available == true) "C++ CPU" else "Kotlin fallback"
+    val backendInfo: String
+        get() = when {
+            nativeTracker?.gpuActive == true -> "GPU compute · ${nativeTracker.backendInfo}"
+            nativeTracker?.gpuAvailable == true -> "GPU готов · ${nativeTracker.backendInfo}"
+            nativeTracker?.available == true -> "C++ CPU · fallback"
+            else -> "Kotlin fallback"
+        }
+
     private val targets = AtomicReference<List<TrackSeed>>(emptyList())
     private var latestFrame: HsvFrame? = null
     private var spareFrame: HsvFrame? = null
@@ -114,6 +126,13 @@ class ColorTrackingEngine {
 
     @Synchronized
     fun sampleAt(normalizedX: Float, normalizedY: Float): Int? {
+        nativeTracker?.sampleRegion(
+            (normalizedX - 0.025f).coerceIn(0f, 1f),
+            (normalizedY - 0.025f).coerceIn(0f, 1f),
+            (normalizedX + 0.025f).coerceIn(0f, 1f),
+            (normalizedY + 0.025f).coerceIn(0f, 1f)
+        )?.let { return it.colorArgb }
+
         val frame = latestFrame ?: return null
         val centerX = (normalizedX.coerceIn(0f, 1f) * (frame.width - 1)).toInt()
         val centerY = (normalizedY.coerceIn(0f, 1f) * (frame.height - 1)).toInt()
@@ -146,6 +165,8 @@ class ColorTrackingEngine {
         normalizedRight: Float,
         normalizedBottom: Float
     ): RegionSample? {
+        nativeTracker?.sampleRegion(normalizedLeft, normalizedTop, normalizedRight, normalizedBottom)
+            ?.let { return it }
         val frame = latestFrame ?: return null
         val left = (normalizedLeft.coerceIn(0f, 1f) * (frame.width - 1)).toInt()
         val top = (normalizedTop.coerceIn(0f, 1f) * (frame.height - 1)).toInt()
@@ -212,12 +233,15 @@ class ColorTrackingEngine {
         mirrorX: Boolean,
         config: TrackerConfig
     ): AnalysisSnapshot {
+        val nativeSnapshot = analyzeWithNative(image, mirrorX, config)
+        if (nativeSnapshot != null) return nativeSnapshot
+
         val startNs = System.nanoTime()
         val activeTargets = targets.get()
         val needsHsv = activeTargets.any { it.patchSignature == null }
         val baseStep = config.pixelStep.coerceIn(1, 6)
         adaptivePixelStep = adaptivePixelStep.coerceIn(baseStep, 4)
-        val frame = buildFrame(image, mirrorX, adaptivePixelStep, needsHsv)
+        val frame = buildFrame(image, mirrorX, adaptivePixelStep * config.processingScale, needsHsv)
             ?: return AnalysisSnapshot(emptyList(), 0f, 0f)
         val previousFrame = latestFrame
         latestFrame = frame
@@ -309,6 +333,111 @@ class ColorTrackingEngine {
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000f
         updateAdaptiveStep(elapsedMs, baseStep)
 
+        val nowNs = System.nanoTime()
+        if (lastFrameNs != 0L) {
+            val instantFps = (1_000_000_000f / (nowNs - lastFrameNs).coerceAtLeast(1L))
+                .coerceIn(0f, 120f)
+            smoothedFps = if (smoothedFps == 0f) instantFps
+            else smoothedFps * 0.72f + instantFps * 0.28f
+        }
+        lastFrameNs = nowNs
+        return AnalysisSnapshot(results, smoothedFps, elapsedMs)
+    }
+
+    private fun analyzeWithNative(
+        image: ImageProxy,
+        mirrorX: Boolean,
+        config: TrackerConfig
+    ): AnalysisSnapshot? {
+        val tracker = nativeTracker ?: return null
+        if (!tracker.available) return null
+
+        val activeTargets = targets.get()
+        if (activeTargets.any { it.patchSignature?.size != PATCH_GRID * PATCH_GRID * PATCH_CHANNELS }) {
+            return null
+        }
+
+        val baseStep = config.pixelStep.coerceIn(1, 6)
+        adaptivePixelStep = adaptivePixelStep.coerceIn(baseStep, 4)
+        val packed = FloatArray(activeTargets.size * 149)
+        activeTargets.forEachIndexed { index, seed ->
+            val memory = memories.getOrPut(seed.id) {
+                TrackMemory(seed.startX.coerceIn(0f, 1f), seed.startY.coerceIn(0f, 1f))
+            }
+            val offset = index * 149
+            packed[offset] = (memory.x + memory.velocityX).coerceIn(0f, 1f)
+            packed[offset + 1] = (memory.y + memory.velocityY).coerceIn(0f, 1f)
+            packed[offset + 2] = seed.regionWidth.coerceIn(0.01f, 1f)
+            packed[offset + 3] = seed.regionHeight.coerceIn(0.01f, 1f)
+            packed[offset + 4] = if (
+                config.allowGlobalReacquire && memory.lostFrames >= config.reacquireAfterFrames
+            ) 1f else config.searchRadius
+            seed.patchSignature!!.copyInto(packed, offset + 5)
+        }
+
+        val startNs = System.nanoTime()
+        val output = tracker.process(
+            image = image,
+            mirrorX = mirrorX,
+            scale = config.processingScale * adaptivePixelStep,
+            packedTargets = packed,
+            preferGpu = config.preferGpu
+        ) ?: return null
+        if (output.size != activeTargets.size * 8) return null
+
+        val activeIds = HashSet<Long>(activeTargets.size)
+        activeTargets.forEach { activeIds.add(it.id) }
+        memories.keys.retainAll(activeIds)
+
+        val results = ArrayList<TrackResult>(activeTargets.size)
+        activeTargets.forEachIndexed { index, seed ->
+            val memory = memories.getOrPut(seed.id) {
+                TrackMemory(seed.startX.coerceIn(0f, 1f), seed.startY.coerceIn(0f, 1f))
+            }
+            val offset = index * 8
+            if (output[offset] < 0.5f || output[offset + 7] < 0.52f) {
+                memory.lostFrames++
+                memory.velocityX *= 0.72f
+                memory.velocityY *= 0.72f
+                results += TrackResult(
+                    id = seed.id,
+                    centerX = memory.x,
+                    centerY = memory.y,
+                    left = (memory.x - seed.regionWidth * 0.5f).coerceIn(0f, 1f),
+                    top = (memory.y - seed.regionHeight * 0.5f).coerceIn(0f, 1f),
+                    right = (memory.x + seed.regionWidth * 0.5f).coerceIn(0f, 1f),
+                    bottom = (memory.y + seed.regionHeight * 0.5f).coerceIn(0f, 1f),
+                    visible = false,
+                    confidence = 0f
+                )
+                return@forEachIndexed
+            }
+
+            val previousX = memory.x
+            val previousY = memory.y
+            val alpha = (1f - config.smoothing.coerceIn(0f, 0.90f)).coerceIn(0.08f, 1f)
+            memory.x += (output[offset + 1] - memory.x) * alpha
+            memory.y += (output[offset + 2] - memory.y) * alpha
+            memory.velocityX = memory.velocityX * 0.45f + (memory.x - previousX) * 0.55f
+            memory.velocityY = memory.velocityY * 0.45f + (memory.y - previousY) * 0.55f
+            memory.lostFrames = 0
+            memory.confidence = output[offset + 7].coerceIn(0f, 1f)
+
+            results += TrackResult(
+                id = seed.id,
+                centerX = memory.x,
+                centerY = memory.y,
+                left = output[offset + 3].coerceIn(0f, 1f),
+                top = output[offset + 4].coerceIn(0f, 1f),
+                right = output[offset + 5].coerceIn(0f, 1f),
+                bottom = output[offset + 6].coerceIn(0f, 1f),
+                visible = true,
+                confidence = memory.confidence
+            )
+        }
+
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000f
+        updateAdaptiveStep(elapsedMs, baseStep)
         val nowNs = System.nanoTime()
         if (lastFrameNs != 0L) {
             val instantFps = (1_000_000_000f / (nowNs - lastFrameNs).coerceAtLeast(1L))

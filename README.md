@@ -1,6 +1,6 @@
 # Searsher
 
-A native Android live camera color tracker built with Kotlin, Jetpack Compose, Material 3 and CameraX.
+An Android live camera tracker built with Kotlin, Jetpack Compose, CameraX and a native C++17 processing core.
 
 ## What it does
 
@@ -36,7 +36,11 @@ It uploads \`app-debug.apk\` as the \`searsher-debug-apk\` artifact.
 - Maximum quality starts with full sampling of the selected YUV camera stream.
 - An adaptive sampling step increases or decreases detail according to measured analysis time, aiming for an approximately 30 FPS processing budget.
 - Region tracking stores a compact 6×6 color/texture signature and searches for that whole patch, instead of following only one sampled color point.
-- Region matching skips HSV conversion and connected-component segmentation when all active targets are selected regions.
+- C++17 owns the hot frame-processing path; Kotlin remains responsible for UI, camera lifecycle and settings.
+- OpenGL ES 3.1 compute shaders evaluate region signatures on the GPU. Devices without a compatible context automatically fall back to the native C++ CPU matcher.
+- GPU compute compares a compact 6×6 patch signature and returns only target coordinates, not a processed video frame.
+- Processing resolution can be downscaled independently from the CameraX stream, including 320×240, 160×120 and 80×60 from a 640×480 input.
+- The GPU mode is optional and can be disabled in settings; Android's normal thermal and scheduler policies remain in force.
 - The analyzer runs on a dedicated high-priority thread. Android camera limits and system thermal protection remain enabled.
-- The camera stream defaults to 640×480; additional YUV resolutions and the experimental 60 FPS camera request are available in settings.
+- The camera stream defaults to 640×480; additional YUV input sizes and the experimental 60 FPS camera request are available in settings.
 - Motion assistance predicts target movement and widens color tolerance for classic single-color targets.

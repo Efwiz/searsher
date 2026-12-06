@@ -2,6 +2,8 @@ package com.efwiz.searsher.tracking
 
 data class TrackerConfig(
     val pixelStep: Int = 1,
+    val processingScale: Int = 1,
+    val preferGpu: Boolean = true,
     val hueTolerance: Float = 9f,
     val saturationTolerance: Float = 0.18f,
     val lightingToleranceEv: Float = 0.65f,
@@ -30,16 +32,18 @@ data class AppSettings(
     val experimental60Fps: Boolean = false,
     val analysisWidth: Int = 640,
     val analysisHeight: Int = 480,
-    val motionBlurAssist: Boolean = true
+    val motionBlurAssist: Boolean = true,
+    val processingScale: Int = 1,
+    val gpuTracking: Boolean = true
 ) {
     fun trackerConfig(): TrackerConfig = TrackerConfig(
-        // Quality 2 starts at full input sampling. The engine raises this step
-        // only when the measured processing time threatens the 30 FPS budget.
         pixelStep = when (quality.coerceIn(0, 2)) {
             0 -> 4
             1 -> 2
             else -> 1
         },
+        processingScale = processingScale.coerceIn(1, 8),
+        preferGpu = gpuTracking,
         hueTolerance = hueTolerance.coerceIn(2f, 35f),
         saturationTolerance = saturationTolerance.coerceIn(0.03f, 0.50f),
         lightingToleranceEv = lightingToleranceEv.coerceIn(0f, 1.8f),
@@ -69,6 +73,8 @@ data class AppSettings(
             .putInt("analysisWidth", analysisWidth)
             .putInt("analysisHeight", analysisHeight)
             .putBoolean("motionBlurAssist", motionBlurAssist)
+            .putInt("processingScale", processingScale)
+            .putBoolean("gpuTracking", gpuTracking)
             .apply()
     }
 
@@ -89,7 +95,9 @@ data class AppSettings(
             experimental60Fps = preferences.getBoolean("experimental60Fps", false),
             analysisWidth = preferences.getInt("analysisWidth", 640),
             analysisHeight = preferences.getInt("analysisHeight", 480),
-            motionBlurAssist = preferences.getBoolean("motionBlurAssist", true)
+            motionBlurAssist = preferences.getBoolean("motionBlurAssist", true),
+            processingScale = preferences.getInt("processingScale", 1),
+            gpuTracking = preferences.getBoolean("gpuTracking", true)
         )
     }
 }

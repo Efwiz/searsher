@@ -423,11 +423,17 @@ private fun CameraTrackerScreen(
             hint = "Достигнут лимит · можно отслеживать до 12 цветов"
             return
         }
-        val sampled = engine.sampleAt(x, y)
-        if (sampled == null) {
+        val halfSize = 0.025f
+        val left = (x - halfSize).coerceIn(0f, 1f)
+        val top = (y - halfSize).coerceIn(0f, 1f)
+        val right = (x + halfSize).coerceIn(0f, 1f)
+        val bottom = (y + halfSize).coerceIn(0f, 1f)
+        val sample = engine.sampleRegion(left, top, right, bottom)
+        if (sample == null) {
             hint = "Подожди первый кадр камеры и нажми ещё раз"
             return
         }
+        val sampled = sample.colorArgb
         val hsv = FloatArray(3)
         android.graphics.Color.colorToHSV(sampled, hsv)
         val seed = TrackSeed(
@@ -438,11 +444,14 @@ private fun CameraTrackerScreen(
             saturation = hsv[1],
             value = hsv[2],
             startX = x.coerceIn(0f, 1f),
-            startY = y.coerceIn(0f, 1f)
+            startY = y.coerceIn(0f, 1f),
+            regionWidth = (right - left).coerceAtLeast(0.01f),
+            regionHeight = (bottom - top).coerceAtLeast(0.01f),
+            patchSignature = sample.signature
         )
         targets = targets + seed
         engine.setTargets(targets)
-        hint = "${seed.name} добавлен · ищу похожую область рядом с точкой"
+        hint = "${seed.name} добавлен · отслеживаю небольшой фрагмент вокруг точки"
     }
 
     fun addTargetInRegion(left: Float, top: Float, right: Float, bottom: Float) {
@@ -514,6 +523,7 @@ private fun CameraTrackerScreen(
                 fps = currentFps,
                 processingMs = processingMs,
                 captureModeLabel = captureModeLabel,
+                backendInfo = if (settings.gpuTracking && engine.gpuAvailable) engine.backendInfo else engine.cpuBackendInfo,
                 settings = settings,
                 hint = hint,
                 onFacingChange = { facing = it },
@@ -562,6 +572,7 @@ private fun CameraPage(
     fps: Float,
     processingMs: Float,
     captureModeLabel: String,
+    backendInfo: String,
     settings: AppSettings,
     hint: String,
     onFacingChange: (Int) -> Unit,
@@ -638,53 +649,49 @@ private fun CameraPage(
                 .clip(RoundedCornerShape(32.dp))
                 .background(Color(0xFF17151C))
                 .pointerInput(Unit) {
+                    val previewSize = size
                     awaitEachGesture {
-                        val down = awaitPointerEventScope {
-                            awaitFirstDown(requireUnconsumed = false)
-                        }
+                        val down = awaitFirstDown(requireUnconsumed = false)
                         var end = down.position
                         var dragged = false
-
-                        awaitPointerEventScope {
-                            var pressed = true
-                            while (pressed) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id }
-                                if (change == null) {
-                                    pressed = false
-                                } else {
-                                    end = change.position
-                                    if ((end - down.position).getDistance() > viewConfiguration.touchSlop) {
-                                        dragged = true
-                                        selectionStart = down.position
-                                        selectionEnd = end
-                                        change.consume()
-                                    }
-                                    pressed = change.pressed
+                        var pressed = true
+                        while (pressed) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (change == null) {
+                                pressed = false
+                            } else {
+                                end = change.position
+                                if ((end - down.position).getDistance() > viewConfiguration.touchSlop) {
+                                    dragged = true
+                                    selectionStart = down.position
+                                    selectionEnd = end
+                                    change.consume()
                                 }
+                                pressed = change.pressed
                             }
                         }
 
-                        if (size.width > 0 && size.height > 0) {
+                        if (previewSize.width > 0 && previewSize.height > 0) {
                             if (dragged) {
-                                val left = (minOf(down.position.x, end.x) / size.width).coerceIn(0f, 1f)
-                                val top = (minOf(down.position.y, end.y) / size.height).coerceIn(0f, 1f)
-                                val right = (maxOf(down.position.x, end.x) / size.width).coerceIn(0f, 1f)
-                                val bottom = (maxOf(down.position.y, end.y) / size.height).coerceIn(0f, 1f)
+                                val left = (minOf(down.position.x, end.x) / previewSize.width).coerceIn(0f, 1f)
+                                val top = (minOf(down.position.y, end.y) / previewSize.height).coerceIn(0f, 1f)
+                                val right = (maxOf(down.position.x, end.x) / previewSize.width).coerceIn(0f, 1f)
+                                val bottom = (maxOf(down.position.y, end.y) / previewSize.height).coerceIn(0f, 1f)
                                 selectionStart = null
                                 selectionEnd = null
                                 if (right - left >= 0.045f && bottom - top >= 0.045f) {
                                     currentOnSelectRegion(left, top, right, bottom)
                                 } else {
                                     currentOnTap(
-                                        (end.x / size.width).coerceIn(0f, 1f),
-                                        (end.y / size.height).coerceIn(0f, 1f)
+                                        (end.x / previewSize.width).coerceIn(0f, 1f),
+                                        (end.y / previewSize.height).coerceIn(0f, 1f)
                                     )
                                 }
                             } else {
                                 currentOnTap(
-                                    (down.position.x / size.width).coerceIn(0f, 1f),
-                                    (down.position.y / size.height).coerceIn(0f, 1f)
+                                    (down.position.x / previewSize.width).coerceIn(0f, 1f),
+                                    (down.position.y / previewSize.height).coerceIn(0f, 1f)
                                 )
                             }
                         }
@@ -827,6 +834,13 @@ private fun CameraPage(
             }
         }
 
+        Text(
+            "Обработчик: $backendInfo",
+            color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
         Text(hint, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
 
         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -1039,6 +1053,32 @@ private fun SettingsPage(
                         },
                         label = {
                             Text(resolutionLabel(resolution))
+                        }
+                    )
+                }
+            }
+            SettingsSwitch(
+                title = "GPU compute · OpenGL ES 3.1",
+                description = "Сравнивать целые области на графическом процессоре. При отсутствии поддержки используется C++ CPU.",
+                checked = settings.gpuTracking,
+                onCheckedChange = { onChange(settings.copy(gpuTracking = it)) }
+            )
+            Text("Разрешение обработки", fontWeight = FontWeight.SemiBold)
+            Text(
+                "Уменьшает изображение до анализа. Низкие режимы экономят вычисления: 320×240, 160×120 и 80×60 при входе 640×480.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                listOf(1, 2, 4, 8).forEach { scale ->
+                    FilterChip(
+                        selected = settings.processingScale == scale,
+                        onClick = { onChange(settings.copy(processingScale = scale)) },
+                        label = {
+                            Text(processingScaleLabel(settings.analysisWidth, settings.analysisHeight, scale))
                         }
                     )
                 }
@@ -1320,7 +1360,17 @@ private fun reducedMotionBlurExposureCompensation(
 
 private fun resolutionLabel(size: Size): String = when {
     size.width == 640 && size.height == 480 -> "480p · 640×480"
+    size.width == 320 && size.height == 240 -> "240p · 320×240"
     else -> "${size.width}×${size.height}"
+}
+
+private fun processingScaleLabel(width: Int, height: Int, scale: Int): String {
+    val outputWidth = (width + scale - 1) / scale
+    val outputHeight = (height + scale - 1) / scale
+    return when {
+        scale == 1 -> "Вход · ${outputWidth}×${outputHeight}"
+        else -> "${outputWidth}×${outputHeight}"
+    }
 }
 
 private fun hexColor(color: Int): String =
