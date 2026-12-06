@@ -48,6 +48,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -105,6 +106,7 @@ import androidx.core.content.ContextCompat
 import com.efwiz.searsher.camera.CameraLensOption
 import com.efwiz.searsher.camera.discoverCameraLenses
 import com.efwiz.searsher.camera.availableAnalysisResolutions
+import com.efwiz.searsher.diagnostics.DiagnosticLog
 import com.efwiz.searsher.tracking.AnalysisSnapshot
 import com.efwiz.searsher.tracking.AppSettings
 import com.efwiz.searsher.tracking.ColorTrackingEngine
@@ -120,6 +122,7 @@ import kotlin.coroutines.resumeWithException
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DiagnosticLog.initialize(this)
         setContent { SearsherApp() }
     }
 }
@@ -259,7 +262,10 @@ private fun CameraTrackerScreen(
     LaunchedEffect(context) {
         runCatching { awaitCameraProvider(context) }
             .onSuccess { provider = it }
-            .onFailure { cameraError = "Не удалось открыть CameraX: ${it.localizedMessage ?: "ошибка"}" }
+            .onFailure {
+                DiagnosticLog.recordError("camera_provider_init", it)
+                cameraError = "Не удалось открыть CameraX: ${it.localizedMessage ?: "ошибка"}"
+            }
     }
 
     LaunchedEffect(provider, facing) {
@@ -366,6 +372,7 @@ private fun CameraTrackerScreen(
         preview.setSurfaceProvider(view.surfaceProvider)
 
         var lastUiPostNs = 0L
+        var lastDiagnosticPostNs = 0L
         analysis.setAnalyzer(executor) { image ->
             try {
                 val snapshot: AnalysisSnapshot = engine.analyze(
@@ -374,6 +381,15 @@ private fun CameraTrackerScreen(
                     config = currentSettings.trackerConfig()
                 )
                 val nowNs = SystemClock.elapsedRealtimeNanos()
+                if (nowNs - lastDiagnosticPostNs >= 1_000_000_000L) {
+                    lastDiagnosticPostNs = nowNs
+                    val targetSummary = snapshot.results.joinToString(separator = ";") { result ->
+                        "${result.id}:visible=${result.visible},x=${"%.3f".format(Locale.US, result.centerX)},y=${"%.3f".format(Locale.US, result.centerY)},confidence=${"%.2f".format(Locale.US, result.confidence)}"
+                    }
+                    DiagnosticLog.record(
+                        "FRAME camera=${lens.key} input=${image.width}x${image.height} requested=${currentSettings.analysisWidth}x${currentSettings.analysisHeight} processingScale=${currentSettings.processingScale} quality=${currentSettings.quality} gpuEnabled=${currentSettings.gpuTracking} fps=${"%.1f".format(Locale.US, snapshot.fps)} processingMs=${"%.2f".format(Locale.US, snapshot.processingMs)} backend=${engine.backendInfo} targets=[${targetSummary}]"
+                    )
+                }
                 // Publish overlay states at 30 or 60 Hz; analysis continues for every available camera frame.
                 val overlayIntervalNs = if (currentSettings.experimental60Fps) 16_666_667L else 33_333_333L
                 if (nowNs - lastUiPostNs >= overlayIntervalNs) {
@@ -384,7 +400,8 @@ private fun CameraTrackerScreen(
                         processingMs = snapshot.processingMs
                     }
                 }
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                DiagnosticLog.recordError("image_analyzer", error)
                 // Keep the pipeline alive when an individual vendor frame is malformed.
             } finally {
                 image.close()
@@ -405,7 +422,9 @@ private fun CameraTrackerScreen(
                 runCatching { camera.cameraControl.setZoomRatio(ratio) }
             }
             cameraError = null
+            DiagnosticLog.record("CAMERA_BOUND lens=${lens.key} capture=${captureModeLabel} input=${settings.analysisWidth}x${settings.analysisHeight} processingScale=${settings.processingScale}")
         } catch (error: Exception) {
+            DiagnosticLog.recordError("camera_bind lens=${lens.key}", error)
             cameraError = "Не удалось запустить этот модуль: ${error.localizedMessage ?: "CameraX"}"
         }
 
@@ -430,6 +449,7 @@ private fun CameraTrackerScreen(
         val bottom = (y + halfSize).coerceIn(0f, 1f)
         val sample = engine.sampleRegion(left, top, right, bottom)
         if (sample == null) {
+            DiagnosticLog.record("TARGET_ADD_FAILED type=tap reason=no_current_frame x=$x y=$y")
             hint = "Подожди первый кадр камеры и нажми ещё раз"
             return
         }
@@ -451,6 +471,7 @@ private fun CameraTrackerScreen(
         )
         targets = targets + seed
         engine.setTargets(targets)
+        DiagnosticLog.record("TARGET_ADDED type=tap id=${seed.id} x=$x y=$y color=#${Integer.toHexString(sampled)} patch=${seed.regionWidth}x${seed.regionHeight}")
         hint = "${seed.name} добавлен · отслеживаю небольшой фрагмент вокруг точки"
     }
 
@@ -461,6 +482,7 @@ private fun CameraTrackerScreen(
         }
         val sample = engine.sampleRegion(left, top, right, bottom)
         if (sample == null) {
+            DiagnosticLog.record("TARGET_ADD_FAILED type=region reason=invalid_or_no_frame rect=$left,$top,$right,$bottom")
             hint = "Выдели область чуть крупнее и попробуй ещё раз"
             return
         }
@@ -481,10 +503,12 @@ private fun CameraTrackerScreen(
         )
         targets = targets + seed
         engine.setTargets(targets)
+        DiagnosticLog.record("TARGET_ADDED type=region id=${seed.id} rect=$left,$top,$right,$bottom color=#${Integer.toHexString(sample.colorArgb)} patch=${seed.regionWidth}x${seed.regionHeight}")
         hint = "${seed.name} добавлена · отслеживаю весь выбранный фрагмент"
     }
 
     fun removeTarget(id: Long) {
+        DiagnosticLog.record("TARGET_REMOVED id=$id")
         targets = targets.filterNot { it.id == id }
         engine.setTargets(targets)
         results = results.filterNot { it.id == id }
@@ -553,7 +577,8 @@ private fun CameraTrackerScreen(
                 settings = settings,
                 analysisResolutions = analysisResolutions,
                 onChange = onSettingsChange,
-                onReset = { onSettingsChange(AppSettings()) }
+                onReset = { onSettingsChange(AppSettings()) },
+                onExportDiagnostics = { DiagnosticLog.share(context) }
             )
         }
     }
@@ -998,7 +1023,8 @@ private fun SettingsPage(
     settings: AppSettings,
     analysisResolutions: List<Size>,
     onChange: (AppSettings) -> Unit,
-    onReset: () -> Unit
+    onReset: () -> Unit,
+    onExportDiagnostics: () -> Unit
 ) {
     Column(
         modifier = modifier
@@ -1219,6 +1245,25 @@ private fun SettingsPage(
                 FilterChip(selected = settings.themeMode == 0, onClick = { onChange(settings.copy(themeMode = 0)) }, label = { Text("Система") })
                 FilterChip(selected = settings.themeMode == 1, onClick = { onChange(settings.copy(themeMode = 1)) }, label = { Text("Светлая") })
                 FilterChip(selected = settings.themeMode == 2, onClick = { onChange(settings.copy(themeMode = 2)) }, label = { Text("Тёмная") })
+            }
+        }
+
+        SettingsCard(
+            icon = { Icon(Icons.Default.BugReport, contentDescription = null) },
+            title = "Диагностика",
+            subtitle = "Лог для разбора ошибок трекинга"
+        ) {
+            Text(
+                "Сохраняются FPS, время обработки, разрешение, выбранная камера, координаты и уверенность трекера, а также ошибки. Фото и видео с камеры в лог не записываются.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall
+            )
+            Button(
+                onClick = onExportDiagnostics,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Text("Экспортировать диагностический лог")
             }
         }
 

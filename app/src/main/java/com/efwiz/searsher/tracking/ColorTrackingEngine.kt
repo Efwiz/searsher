@@ -172,7 +172,7 @@ class ColorTrackingEngine {
         val top = (normalizedTop.coerceIn(0f, 1f) * (frame.height - 1)).toInt()
         val right = (normalizedRight.coerceIn(0f, 1f) * (frame.width - 1)).toInt()
         val bottom = (normalizedBottom.coerceIn(0f, 1f) * (frame.height - 1)).toInt()
-        if (right - left < 5 || bottom - top < 5) return null
+        if (right - left < 2 || bottom - top < 2) return null
 
         val signature = FloatArray(PATCH_GRID * PATCH_GRID * PATCH_CHANNELS)
         var signatureIndex = 0
@@ -261,29 +261,32 @@ class ColorTrackingEngine {
             val predictedX = (memory.x + memory.velocityX).coerceIn(0f, 1f)
             val predictedY = (memory.y + memory.velocityY).coerceIn(0f, 1f)
 
-            val local = if (seed.patchSignature != null) {
-                findPatchCandidate(frame, seed, predictedX, predictedY, config, roiOnly = true)
-            } else {
-                findCandidate(
-                    frame, seed, predictedX, predictedY, config,
-                    roiOnly = true,
-                    maximumDistance = config.searchRadius * 1.65f
-                )
-            }
+            // A lost patch is reacquired only in a gradually widened local window.
+            // Never scan the full screen for a similar-looking texture.
+            val searchRadius = if (config.allowGlobalReacquire && memory.lostFrames > 0) {
+                (config.searchRadius + (memory.lostFrames.coerceAtMost(7) * 0.025f))
+                    .coerceAtMost(0.42f)
+            } else config.searchRadius
+            val searchConfig = if (searchRadius == config.searchRadius) config
+                else config.copy(searchRadius = searchRadius)
 
-            var candidate = local
-            if (candidate == null && config.allowGlobalReacquire &&
-                memory.lostFrames >= config.reacquireAfterFrames
-            ) {
-                candidate = if (seed.patchSignature != null) {
-                    findPatchCandidate(frame, seed, predictedX, predictedY, config, roiOnly = false)
-                } else {
+            val candidate = if (seed.patchSignature != null) {
+                findPatchCandidate(frame, seed, predictedX, predictedY, searchConfig, roiOnly = true)
+            } else {
+                val local = findCandidate(
+                    frame, seed, predictedX, predictedY, searchConfig,
+                    roiOnly = true,
+                    maximumDistance = searchRadius * 1.65f
+                )
+                if (local == null && config.allowGlobalReacquire &&
+                    memory.lostFrames >= config.reacquireAfterFrames
+                ) {
                     findCandidate(
                         frame, seed, predictedX, predictedY, config,
                         roiOnly = false,
                         maximumDistance = 0.72f
                     )
-                }
+                } else local
             }
 
             if (candidate == null) {
@@ -369,9 +372,9 @@ class ColorTrackingEngine {
             packed[offset + 1] = (memory.y + memory.velocityY).coerceIn(0f, 1f)
             packed[offset + 2] = seed.regionWidth.coerceIn(0.01f, 1f)
             packed[offset + 3] = seed.regionHeight.coerceIn(0.01f, 1f)
-            packed[offset + 4] = if (
-                config.allowGlobalReacquire && memory.lostFrames >= config.reacquireAfterFrames
-            ) 1f else config.searchRadius
+            packed[offset + 4] = if (config.allowGlobalReacquire && memory.lostFrames > 0) {
+                (config.searchRadius + (memory.lostFrames.coerceAtMost(7) * 0.025f)).coerceAtMost(0.42f)
+            } else config.searchRadius
             seed.patchSignature!!.copyInto(packed, offset + 5)
         }
 
@@ -485,8 +488,8 @@ class ColorTrackingEngine {
         val signature = seed.patchSignature ?: return null
         if (signature.size != PATCH_GRID * PATCH_GRID * PATCH_CHANNELS) return null
 
-        val patchWidth = (seed.regionWidth * frame.width).roundToInt().coerceIn(6, frame.width)
-        val patchHeight = (seed.regionHeight * frame.height).roundToInt().coerceIn(6, frame.height)
+        val patchWidth = (seed.regionWidth * frame.width).roundToInt().coerceIn(2, frame.width)
+        val patchHeight = (seed.regionHeight * frame.height).roundToInt().coerceIn(2, frame.height)
         val expectedLeft = (previousX * (frame.width - 1) - patchWidth * 0.5f)
             .roundToInt().coerceIn(0, frame.width - patchWidth)
         val expectedTop = (previousY * (frame.height - 1) - patchHeight * 0.5f)

@@ -44,3 +44,12 @@ It uploads \`app-debug.apk\` as the \`searsher-debug-apk\` artifact.
 - The analyzer runs on a dedicated high-priority thread. Android camera limits and system thermal protection remain enabled.
 - The camera stream defaults to 640×480; additional YUV input sizes and the experimental 60 FPS camera request are available in settings.
 - Motion assistance predicts target movement and widens color tolerance for classic single-color targets.
+
+
+## Tracking stability and diagnostics
+
+- Patch reacquisition stays local and widens gradually; selected regions are never searched across the entire screen.
+- Candidate scoring combines patch appearance and movement from the predicted location, rejecting weak matches instead of jumping to a random similar texture.
+- Small patch regions remain proportional on low processing resolutions.
+- The diagnostic export includes device/app details, camera stream settings, FPS, processing time, backend, target coordinates/confidence and caught errors.
+- Diagnostic logs do not include or store camera images or video. Use Settings → Diagnostics → Export diagnostic log to share a text report.

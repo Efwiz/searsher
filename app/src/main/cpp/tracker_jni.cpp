@@ -46,8 +46,8 @@ void main(){
  if(t>=uCount || x>=uSize.x || y>=uSize.y) return;
  int b=t*149;
  float cx=td[b], cy=td[b+1], rw=td[b+2], rh=td[b+3], radius=td[b+4];
- int pw=clamp(int(round(rw*float(uSize.x))),6,uSize.x);
- int ph=clamp(int(round(rh*float(uSize.y))),6,uSize.y);
+ int pw=clamp(int(round(rw*float(uSize.x))),2,uSize.x);
+ int ph=clamp(int(round(rh*float(uSize.y))),2,uSize.y);
  int ex=clamp(int(round(cx*float(uSize.x-1)))-pw/2,0,uSize.x-pw);
  int ey=clamp(int(round(cy*float(uSize.y-1)))-ph/2,0,uSize.y-ph);
  int rx=radius>=0.99?uSize.x:max(pw/2,int(float(uSize.x)*radius));
@@ -72,8 +72,13 @@ void main(){
   }
  }
  err/=36.0;
- if(err<0.32){
-  uint q=uint(clamp(err/0.32,0.0,0.999)*4095.0);
+ // Prefer the last predicted position. Appearance alone is ambiguous on flat/repeating surfaces.
+ float dx=float(x-ex)/float(max(1,rx));
+ float dy=float(y-ey)/float(max(1,ry));
+ float displacement=sqrt(dx*dx+dy*dy);
+ float score=err+displacement*0.26;
+ if(err<0.24 && score<0.30){
+  uint q=uint(clamp(score/0.30,0.0,0.999)*4095.0);
   uint idx=uint(y*uSize.x+x);
   atomicMin(best[t],(q<<20u)|(idx&0x000fffffu));
  }
@@ -168,15 +173,26 @@ float errorAt(const State*s,const jfloat*t,int left,int top,int pw,int ph){
  }}return total/36.0f;
 }
 uint32_t cpuRun(const State*s,const jfloat*t){
- int pw=std::clamp(int(std::round(t[2]*s->w)),6,s->w),ph=std::clamp(int(std::round(t[3]*s->h)),6,s->h);
+ int pw=std::clamp(int(std::round(t[2]*s->w)),2,s->w),ph=std::clamp(int(std::round(t[3]*s->h)),2,s->h);
  int ex=std::clamp(int(std::round(t[0]*(s->w-1)))-pw/2,0,s->w-pw),ey=std::clamp(int(std::round(t[1]*(s->h-1)))-ph/2,0,s->h-ph);
  float rad=t[4];int rx=rad>=0.99f?s->w:std::max(pw/2,int(s->w*rad)),ry=rad>=0.99f?s->h:std::max(ph/2,int(s->h*rad));
  int l=rad>=0.99f?0:std::max(0,ex-rx),r=rad>=0.99f?s->w-pw:std::min(s->w-pw,ex+rx);
  int top=rad>=0.99f?0:std::max(0,ey-ry),bot=rad>=0.99f?s->h-ph:std::min(s->h-ph,ey+ry);
- int step=s->w*s->h>220000?2:1,bx=ex,by=ey;float best=kLimit;
- for(int y=top;y<=bot;y+=step)for(int x=l;x<=r;x+=step){float e=errorAt(s,t,x,y,pw,ph);if(e<best){best=e;bx=x;by=y;}}
- if(step>1){for(int y=std::max(top,by-step);y<=std::min(bot,by+step);y++)for(int x=std::max(l,bx-step);x<=std::min(r,bx+step);x++){float e=errorAt(s,t,x,y,pw,ph);if(e<best){best=e;bx=x;by=y;}}}
- if(best>=kLimit)return kNone;uint32_t q=uint32_t(std::clamp(best/kLimit,0.0f,0.999f)*4095);return (q<<20u)|(uint32_t(by*s->w+bx)&kIndexMask);
+ int step=s->w*s->h>220000?2:1,bx=ex,by=ey;
+ float bestScore=0.30f,bestAppearance=0.24f;
+ auto evaluate=[&](int x,int y){
+  float appearance=errorAt(s,t,x,y,pw,ph);
+  if(appearance>=0.24f)return;
+  float dx=float(x-ex)/float(std::max(1,rx));
+  float dy=float(y-ey)/float(std::max(1,ry));
+  float score=appearance+std::sqrt(dx*dx+dy*dy)*0.26f;
+  if(score<bestScore){bestScore=score;bestAppearance=appearance;bx=x;by=y;}
+ };
+ for(int y=top;y<=bot;y+=step)for(int x=l;x<=r;x+=step)evaluate(x,y);
+ if(step>1){for(int y=std::max(top,by-step);y<=std::min(bot,by+step);y++)for(int x=std::max(l,bx-step);x<=std::min(r,bx+step);x++)evaluate(x,y);}
+ if(bestAppearance>=0.24f||bestScore>=0.30f)return kNone;
+ uint32_t q=uint32_t(std::clamp(bestScore/0.30f,0.0f,0.999f)*4095);
+ return (q<<20u)|(uint32_t(by*s->w+bx)&kIndexMask);
 }
 jfloatArray sample(JNIEnv*env,const State*s,float l,float t,float r,float b){
  if(s->w<1||s->h<1||s->yy.empty())return nullptr;
@@ -215,7 +231,7 @@ extern "C" JNIEXPORT jfloatArray JNICALL Java_com_efwiz_searsher_tracking_Native
  std::vector<uint32_t> found;bool gpu=preferGpu==JNI_TRUE&&gpuRun(s,td,count,found);if(!gpu){s->gpuActive=false;found.resize(count);for(int i=0;i<count;i++)found[i]=cpuRun(s,td+i*kStride);}
  std::vector<jfloat> out(size_t(count)*8,0.0f);
  for(int i=0;i<count;i++){uint32_t code=found[i];if(code==kNone)continue;int x=int((code&kIndexMask)%uint32_t(s->w)),y=int((code&kIndexMask)/uint32_t(s->w));
-  const jfloat*tg=td+i*kStride;int pw=std::clamp(int(std::round(tg[2]*s->w)),6,s->w),ph=std::clamp(int(std::round(tg[3]*s->h)),6,s->h);int b=i*8;
+  const jfloat*tg=td+i*kStride;int pw=std::clamp(int(std::round(tg[2]*s->w)),2,s->w),ph=std::clamp(int(std::round(tg[3]*s->h)),2,s->h);int b=i*8;
   out[b]=1;out[b+1]=(x+pw*0.5f)/std::max(1,s->w-1);out[b+2]=(y+ph*0.5f)/std::max(1,s->h-1);
   out[b+3]=float(x)/s->w;out[b+4]=float(y)/s->h;out[b+5]=float(x+pw)/s->w;out[b+6]=float(y+ph)/s->h;
   out[b+7]=1.0f-float(code>>20u)/4095.0f;
