@@ -20,6 +20,6 @@ class HandLandmarkTopologyTest {
 
     @Test
     fun palmContourUsesOnlyPalmBaseLandmarks() {
-        assertEquals(listOf(0, 1, 5, 9, 13, 17), HandLandmarkTopology.palmContour)
+        assertEquals(listOf(0, 1, 2, 5, 9, 13, 17), HandLandmarkTopology.palmContour)
     }
 }
