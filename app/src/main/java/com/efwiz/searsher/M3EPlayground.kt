@@ -180,6 +180,7 @@ fun M3EPlayground() {
 }
 @Composable private fun ProgressDemo() {
     val transition = rememberInfiniteTransition(label = "wave")
+    val waveColor = MaterialTheme.colorScheme.primary
     val phase by transition.animateFloat(0f, 6.28f, infiniteRepeatable(tween(1800), RepeatMode.Restart), label = "phase")
     DemoCard {
         Text("Wavy progress")
@@ -190,8 +191,8 @@ fun M3EPlayground() {
                 val y = size.height / 2 + kotlin.math.sin(i / 9f + phase) * 5f
                 if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
             }
-            drawPath(path, MaterialTheme.colorScheme.primary.copy(alpha = .2f), style = Stroke(10.dp.toPx(), cap = StrokeCap.Round))
-            drawPath(path, MaterialTheme.colorScheme.primary, style = Stroke(4.dp.toPx(), cap = StrokeCap.Round))
+            drawPath(path, waveColor.copy(alpha = .2f), style = Stroke(10.dp.toPx(), cap = StrokeCap.Round))
+            drawPath(path, waveColor, style = Stroke(4.dp.toPx(), cap = StrokeCap.Round))
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             CircularProgressIndicator()
@@ -205,8 +206,8 @@ fun M3EPlayground() {
     DemoCard {
         Text("Нажми на фигуру — она отскочит")
         Box(Modifier.fillMaxWidth().height(150.dp), contentAlignment = Alignment.Center) {
-            Surface(Modifier.size(size), shape = RoundedCornerShape(if (expanded) 34.dp else 50),
-                color = MaterialTheme.colorScheme.primaryContainer, onClick = { expanded = !expanded }) {
+            Surface(onClick = { expanded = !expanded }, modifier = Modifier.size(size), shape = RoundedCornerShape(if (expanded) 34.dp else 50.dp),
+                color = MaterialTheme.colorScheme.primaryContainer) {
                 Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.Bolt, null, modifier = Modifier.size(36.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer) }
             }
         }
@@ -236,7 +237,7 @@ fun M3EPlayground() {
                 val shape = when (i) {
                     0 -> CircleShape
                     1 -> RoundedCornerShape(8.dp, 28.dp, 8.dp, 28.dp)
-                    2 -> RoundedCornerShape(50, 16, 50, 16)
+                    2 -> RoundedCornerShape(50.dp, 16.dp, 50.dp, 16.dp)
                     3 -> RoundedCornerShape(8.dp, 50.dp, 50.dp, 50.dp)
                     4 -> RoundedCornerShape(50.dp, 8.dp, 50.dp, 8.dp)
                     else -> RoundedCornerShape(28.dp)
