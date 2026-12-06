@@ -1,11 +1,12 @@
 package com.efwiz.searsher.tracking
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.SystemClock
 import androidx.camera.core.ImageProxy
 import com.efwiz.searsher.diagnostics.DiagnosticLog
 import com.google.mediapipe.framework.image.MPImage
-import com.google.mediapipe.framework.image.MediaImageBuilder
+import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.core.Delegate
 import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions
@@ -127,11 +128,12 @@ class HandTrackingEngine(
 
         inFlightProxy.set(imageProxy)
         try {
-            val mediaImage = imageProxy.image
-                ?: throw IllegalStateException("CameraX did not provide an Android image for RGBA input.")
-
             lastRotationDegrees = imageProxy.imageInfo.rotationDegrees
-            val mpImage = MediaImageBuilder(mediaImage).build()
+            val mpImage = createTightlyPackedRgbaMpImage(imageProxy)
+            // The MPImage now owns an independent Bitmap, so return the camera buffer
+            // immediately instead of holding it during asynchronous inference.
+            if (inFlightProxy.compareAndSet(imageProxy, null)) imageProxy.close()
+
             val imageOptions = ImageProcessingOptions.builder()
                 .setRotationDegrees(lastRotationDegrees)
                 .build()
@@ -145,6 +147,48 @@ class HandTrackingEngine(
             releaseInFlightFrame()
             onError(error)
         }
+    }
+
+    /**
+     * CameraX RGBA planes may have padded rows. MediaPipe's Android image wrapper
+     * requires a tightly packed RGBA_8888 image, so copy using the actual row and
+     * pixel strides into an independent ARGB_8888 Bitmap.
+     */
+    private fun createTightlyPackedRgbaMpImage(imageProxy: ImageProxy): MPImage {
+        val width = imageProxy.width
+        val height = imageProxy.height
+        val plane = imageProxy.planes.firstOrNull()
+            ?: throw IllegalStateException("CameraX RGBA image has no pixel plane.")
+        val source = plane.buffer.duplicate()
+        val base = source.position()
+        val rowStride = plane.rowStride
+        val pixelStride = plane.pixelStride
+        if (pixelStride < 4) {
+            throw IllegalStateException("Unexpected RGBA pixel stride: $pixelStride")
+        }
+
+        val pixels = IntArray(width * height)
+        for (y in 0 until height) {
+            val rowStart = base + y * rowStride
+            for (x in 0 until width) {
+                val offset = rowStart + x * pixelStride
+                if (offset + 3 >= source.limit()) {
+                    throw IllegalStateException(
+                        "RGBA plane is shorter than its row/pixel strides require."
+                    )
+                }
+                val red = source.get(offset).toInt() and 0xFF
+                val green = source.get(offset + 1).toInt() and 0xFF
+                val blue = source.get(offset + 2).toInt() and 0xFF
+                val alpha = source.get(offset + 3).toInt() and 0xFF
+                pixels[y * width + x] =
+                    (alpha shl 24) or (red shl 16) or (green shl 8) or blue
+            }
+        }
+
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
+        return BitmapImageBuilder(bitmap).build()
     }
 
     private fun releaseInFlightFrame() {
