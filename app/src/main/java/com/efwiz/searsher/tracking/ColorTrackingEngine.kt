@@ -1,7 +1,6 @@
 package com.efwiz.searsher.tracking
 
 import androidx.camera.core.ImageProxy
-import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -40,9 +39,9 @@ data class AnalysisSnapshot(
     val processingMs: Float
 )
 
-private data class HsvFrame(
-    val width: Int,
-    val height: Int,
+private class HsvFrame(
+    var width: Int,
+    var height: Int,
     val hue: ByteArray,
     val saturation: ByteArray,
     val value: ByteArray,
@@ -78,7 +77,8 @@ private data class TrackMemory(
  */
 class ColorTrackingEngine {
     private val targets = AtomicReference<List<TrackSeed>>(emptyList())
-    private val latestFrame = AtomicReference<HsvFrame?>(null)
+    private var latestFrame: HsvFrame? = null
+    private var spareFrame: HsvFrame? = null
     private val memories = HashMap<Long, TrackMemory>()
 
     private var mask = ByteArray(0)
@@ -94,8 +94,9 @@ class ColorTrackingEngine {
         targets.set(value.toList())
     }
 
+    @Synchronized
     fun sampleAt(normalizedX: Float, normalizedY: Float): Int? {
-        val frame = latestFrame.get() ?: return null
+        val frame = latestFrame ?: return null
         val centerX = (normalizedX.coerceIn(0f, 1f) * (frame.width - 1)).toInt()
         val centerY = (normalizedY.coerceIn(0f, 1f) * (frame.height - 1)).toInt()
 
@@ -120,6 +121,7 @@ class ColorTrackingEngine {
         return android.graphics.Color.rgb(red / count, green / count, blue / count)
     }
 
+    @Synchronized
     fun analyze(
         image: ImageProxy,
         mirrorX: Boolean,
@@ -127,7 +129,9 @@ class ColorTrackingEngine {
     ): AnalysisSnapshot {
         val startNs = System.nanoTime()
         val frame = buildFrame(image, mirrorX, config.pixelStep) ?: return AnalysisSnapshot(emptyList(), 0f, 0f)
-        latestFrame.set(frame)
+        val previousFrame = latestFrame
+        latestFrame = frame
+        spareFrame = previousFrame
         ensureScratch(frame.count)
 
         val nowNs = System.nanoTime()
@@ -269,7 +273,7 @@ class ColorTrackingEngine {
         }
 
         var best: Candidate? = null
-        val minimumPixels = max(config.minRegionPixels, (total * 0.00006f).toInt())
+        val minimumPixels = max(config.minRegionPixels, (total * config.minRegionFraction).toInt())
         val maximumPixels = (total * 0.28f).toInt()
 
         for (startY in top..bottom) {
@@ -377,12 +381,29 @@ class ColorTrackingEngine {
         val yBuffer = yPlane.buffer
         val uBuffer = uPlane.buffer
         val vBuffer = vPlane.buffer
-        val hue = ByteArray(count)
-        val saturation = ByteArray(count)
-        val value = ByteArray(count)
-        val redPlane = ByteArray(count)
-        val greenPlane = ByteArray(count)
-        val bluePlane = ByteArray(count)
+        val reusable = spareFrame
+        val frame = if (reusable != null && reusable.hue.size >= count) {
+            reusable.width = gridWidth
+            reusable.height = gridHeight
+            reusable
+        } else {
+            HsvFrame(
+                gridWidth,
+                gridHeight,
+                ByteArray(count),
+                ByteArray(count),
+                ByteArray(count),
+                ByteArray(count),
+                ByteArray(count),
+                ByteArray(count)
+            )
+        }
+        val hue = frame.hue
+        val saturation = frame.saturation
+        val value = frame.value
+        val redPlane = frame.red
+        val greenPlane = frame.green
+        val bluePlane = frame.blue
 
         for (gy in 0 until gridHeight) {
             val displayY = min(displayHeight - 1, gy * pixelStep + pixelStep / 2)
@@ -433,7 +454,7 @@ class ColorTrackingEngine {
             }
         }
 
-        return HsvFrame(gridWidth, gridHeight, hue, saturation, value, redPlane, greenPlane, bluePlane)
+        return frame
     }
 
     private fun displayToRaw(

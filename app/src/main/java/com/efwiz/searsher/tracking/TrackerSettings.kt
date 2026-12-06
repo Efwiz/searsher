@@ -6,7 +6,8 @@ data class TrackerConfig(
     val saturationTolerance: Float = 0.18f,
     val lightingToleranceEv: Float = 0.65f,
     val smoothing: Float = 0.56f,
-    val minRegionPixels: Int = 5,
+    val minRegionPixels: Int = 3,
+    val minRegionFraction: Float = 0.00018f,
     val searchRadius: Float = 0.22f,
     val reacquireAfterFrames: Int = 5,
     val allowGlobalReacquire: Boolean = true
@@ -36,7 +37,8 @@ data class AppSettings(
         saturationTolerance = saturationTolerance.coerceIn(0.03f, 0.50f),
         lightingToleranceEv = lightingToleranceEv.coerceIn(0f, 1.8f),
         smoothing = smoothing.coerceIn(0f, 0.90f),
-        minRegionPixels = (minRegionPercent.coerceIn(0.005f, 0.20f) * 100f).toInt().coerceAtLeast(3),
+        minRegionPixels = 3,
+        minRegionFraction = minRegionPercent.coerceIn(0.005f, 0.20f) / 100f,
         searchRadius = searchRadius.coerceIn(0.08f, 0.50f),
         allowGlobalReacquire = autoReacquire
     )
