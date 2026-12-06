@@ -362,6 +362,15 @@ private fun CameraTrackerScreen() {
                     .aspectRatio(0.75f)
                     .clip(RoundedCornerShape(30.dp))
                     .background(Color(0xFF17151B))
+                    .pointerInput(targets.size) {
+                        detectTapGestures { offset ->
+                            if (size.width > 0 && size.height > 0) {
+                                val normalizedX = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                val normalizedY = (offset.y / size.height.toFloat()).coerceIn(0f, 1f)
+                                addTargetAt(normalizedX, normalizedY)
+                            }
+                        }
+                    }
             ) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
