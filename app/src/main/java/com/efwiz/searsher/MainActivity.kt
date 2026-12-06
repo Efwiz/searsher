@@ -8,6 +8,7 @@ import android.hardware.camera2.CaptureRequest
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.Process as AndroidProcess
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Range
@@ -25,7 +26,8 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -310,7 +312,10 @@ private fun CameraTrackerScreen(
         val lens = selectedLens ?: return@LaunchedEffect
 
         val executor = Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "Searsher-Analyzer").apply { priority = Thread.MAX_PRIORITY }
+            Thread({
+                runCatching { AndroidProcess.setThreadPriority(AndroidProcess.THREAD_PRIORITY_DISPLAY) }
+                runnable.run()
+            }, "Searsher-Analyzer").apply { priority = Thread.MAX_PRIORITY }
         }
         val previewBuilder = Preview.Builder()
         val analysisBuilder = ImageAnalysis.Builder()
@@ -440,6 +445,36 @@ private fun CameraTrackerScreen(
         hint = "${seed.name} добавлен · ищу похожую область рядом с точкой"
     }
 
+    fun addTargetInRegion(left: Float, top: Float, right: Float, bottom: Float) {
+        if (targets.size >= 12) {
+            hint = "Достигнут лимит · можно отслеживать до 12 целей"
+            return
+        }
+        val sample = engine.sampleRegion(left, top, right, bottom)
+        if (sample == null) {
+            hint = "Выдели область чуть крупнее и попробуй ещё раз"
+            return
+        }
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(sample.colorArgb, hsv)
+        val seed = TrackSeed(
+            id = SystemClock.elapsedRealtimeNanos(),
+            name = "Область ${targets.size + 1}",
+            colorArgb = sample.colorArgb,
+            hue = hsv[0],
+            saturation = hsv[1],
+            value = hsv[2],
+            startX = ((left + right) * 0.5f).coerceIn(0f, 1f),
+            startY = ((top + bottom) * 0.5f).coerceIn(0f, 1f),
+            regionWidth = (right - left).coerceIn(0.01f, 1f),
+            regionHeight = (bottom - top).coerceIn(0.01f, 1f),
+            patchSignature = sample.signature
+        )
+        targets = targets + seed
+        engine.setTargets(targets)
+        hint = "${seed.name} добавлена · отслеживаю весь выбранный фрагмент"
+    }
+
     fun removeTarget(id: Long) {
         targets = targets.filterNot { it.id == id }
         engine.setTargets(targets)
@@ -490,6 +525,9 @@ private fun CameraTrackerScreen(
                 },
                 onPreviewReady = { previewView = it },
                 onTap = { x, y -> addTargetAt(x, y) },
+                onSelectRegion = { left, top, right, bottom ->
+                    addTargetInRegion(left, top, right, bottom)
+                },
                 onRemove = { removeTarget(it) },
                 onClear = {
                     targets = emptyList()
@@ -531,10 +569,16 @@ private fun CameraPage(
     onFlipCamera: () -> Unit,
     onPreviewReady: (PreviewView) -> Unit,
     onTap: (Float, Float) -> Unit,
+    onSelectRegion: (Float, Float, Float, Float) -> Unit,
     onRemove: (Long) -> Unit,
     onClear: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    val currentOnTap by rememberUpdatedState(onTap)
+    val currentOnSelectRegion by rememberUpdatedState(onSelectRegion)
+    var selectionStart by remember { mutableStateOf<Offset?>(null) }
+    var selectionEnd by remember { mutableStateOf<Offset?>(null) }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -593,13 +637,56 @@ private fun CameraPage(
                 .aspectRatio(0.76f)
                 .clip(RoundedCornerShape(32.dp))
                 .background(Color(0xFF17151C))
-                .pointerInput(targets.size) {
-                    detectTapGestures { offset ->
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitPointerEventScope {
+                            awaitFirstDown(requireUnconsumed = false)
+                        }
+                        var end = down.position
+                        var dragged = false
+
+                        awaitPointerEventScope {
+                            var pressed = true
+                            while (pressed) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change == null) {
+                                    pressed = false
+                                } else {
+                                    end = change.position
+                                    if ((end - down.position).getDistance() > viewConfiguration.touchSlop) {
+                                        dragged = true
+                                        selectionStart = down.position
+                                        selectionEnd = end
+                                        change.consume()
+                                    }
+                                    pressed = change.pressed
+                                }
+                            }
+                        }
+
                         if (size.width > 0 && size.height > 0) {
-                            onTap(
-                                (offset.x / size.width).coerceIn(0f, 1f),
-                                (offset.y / size.height).coerceIn(0f, 1f)
-                            )
+                            if (dragged) {
+                                val left = (minOf(down.position.x, end.x) / size.width).coerceIn(0f, 1f)
+                                val top = (minOf(down.position.y, end.y) / size.height).coerceIn(0f, 1f)
+                                val right = (maxOf(down.position.x, end.x) / size.width).coerceIn(0f, 1f)
+                                val bottom = (maxOf(down.position.y, end.y) / size.height).coerceIn(0f, 1f)
+                                selectionStart = null
+                                selectionEnd = null
+                                if (right - left >= 0.045f && bottom - top >= 0.045f) {
+                                    currentOnSelectRegion(left, top, right, bottom)
+                                } else {
+                                    currentOnTap(
+                                        (end.x / size.width).coerceIn(0f, 1f),
+                                        (end.y / size.height).coerceIn(0f, 1f)
+                                    )
+                                }
+                            } else {
+                                currentOnTap(
+                                    (down.position.x / size.width).coerceIn(0f, 1f),
+                                    (down.position.y / size.height).coerceIn(0f, 1f)
+                                )
+                            }
                         }
                     }
                 }
@@ -617,6 +704,26 @@ private fun CameraPage(
             )
 
             Canvas(Modifier.fillMaxSize()) {
+                val dragStart = selectionStart
+                val dragEnd = selectionEnd
+                if (dragStart != null && dragEnd != null) {
+                    val left = minOf(dragStart.x, dragEnd.x)
+                    val top = minOf(dragStart.y, dragEnd.y)
+                    val width = kotlin.math.abs(dragEnd.x - dragStart.x)
+                    val height = kotlin.math.abs(dragEnd.y - dragStart.y)
+                    drawRect(
+                        color = Color(0xFF36BFD5).copy(alpha = 0.14f),
+                        topLeft = Offset(left, top),
+                        size = ComposeSize(width, height)
+                    )
+                    drawRect(
+                        color = Color(0xFF36BFD5),
+                        topLeft = Offset(left, top),
+                        size = ComposeSize(width, height),
+                        style = Stroke(width = 2.5.dp.toPx())
+                    )
+                }
+
                 targets.forEach { seed ->
                     val result = results.firstOrNull { it.id == seed.id } ?: return@forEach
                     if (!result.visible) return@forEach
@@ -670,7 +777,7 @@ private fun CameraPage(
                     shape = RoundedCornerShape(50)
                 ) {
                     Text(
-                        "Коснись области нужного цвета",
+                        "Нажми — точка · протяни — выделить объект или грань",
                         color = Color.White,
                         modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
                         style = MaterialTheme.typography.labelMedium
@@ -707,7 +814,7 @@ private fun CameraPage(
                 )
                 MetricCard(
                     modifier = Modifier.weight(1f),
-                    label = "Анализ · цель ≤5 мс",
+                    label = "Обработка кадра",
                     value = String.format(Locale.US, "%.1f мс", processingMs),
                     icon = { Icon(Icons.Default.Visibility, contentDescription = null) }
                 )
@@ -911,7 +1018,7 @@ private fun SettingsPage(
                 fontWeight = FontWeight.SemiBold
             )
             Text(
-                "По умолчанию 640 × 480. Выбор ограничен форматами YUV, которые камера сообщает для выбранного модуля.",
+                "По умолчанию 640 × 480. В режиме «Максимум» используется адаптивная детализация: приложение старается держать обработку в пределах 30 мс на кадр.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall
             )
@@ -947,7 +1054,7 @@ private fun SettingsPage(
                 when (settings.quality) {
                     0 -> "Быстро · меньше вычислений, крупнее пиксели"
                     1 -> "Сбалансировано · средняя нагрузка"
-                    else -> "Максимум · высокая детализация поиска"
+                    else -> "Максимум · полная детализация с автоадаптацией"
                 },
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall
@@ -970,7 +1077,7 @@ private fun SettingsPage(
                 )
             }
             Text(
-                "Цель анализа — до 5 мс на кадр, но это не гарантируется. Фактическое время зависит от размера кадра, числа целей, камеры и температуры устройства. Для максимальной скорости выбери 480p и «Максимум».",
+                "В режиме «Максимум» анализатор начинает с полной детализации и автоматически меняет шаг выборки, чтобы удерживать обработку около бюджета 30 FPS. Камера и система Android сохраняют собственные ограничения частоты и температуры.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

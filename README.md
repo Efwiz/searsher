@@ -6,8 +6,9 @@ A native Android live camera color tracker built with Kotlin, Jetpack Compose, M
 
 - Live preview from the front or rear camera.
 - Lists the available CameraX physical lenses. On multi-camera phones, this can include the ultra-wide module and telephoto modules.
-- Tap any point in the preview to sample a small patch of pixels with the pipette.
-- Tracks up to eight sampled colors at once and draws a live bounding box around matching regions.
+- Tap a point to keep the classic single-color pipette tracker.
+- Drag a rectangle around an object or face to track the selected visual patch as a whole; the live box follows the selected region.
+- Tracks up to 12 targets at once.
 - Performs frame sampling and tracking locally on the phone. No video is uploaded or saved.
 
 ## Device support
@@ -30,11 +31,12 @@ gradle testDebugUnitTest
 It uploads \`app-debug.apk\` as the \`searsher-debug-apk\` artifact.
 
 
-## Experimental high-frame-rate tracking
+## High-performance tracking
 
-- Experimental 60 FPS capture profile requests a 60 FPS Camera2 AE range when the camera exposes one.
-- Overlay updates are scheduled at up to 60 Hz in this mode.
-- Analyzer resolution can be selected from YUV sizes reported by Camera2. The default is 640×480 for lower processing cost.
-- Motion assistance predicts target movement and temporarily widens color tolerance when a tracked region moves quickly.
-- Optional negative AE exposure compensation can reduce blur on devices that support it, at the cost of a darker preview.
-- The analysis-time metric is measured locally. 5 ms is an optimization goal, not a guaranteed camera-to-display latency.
+- Maximum quality starts with full sampling of the selected YUV camera stream.
+- An adaptive sampling step increases or decreases detail according to measured analysis time, aiming for an approximately 30 FPS processing budget.
+- Region tracking stores a compact 6×6 color/texture signature and searches for that whole patch, instead of following only one sampled color point.
+- Region matching skips HSV conversion and connected-component segmentation when all active targets are selected regions.
+- The analyzer runs on a dedicated high-priority thread. Android camera limits and system thermal protection remain enabled.
+- The camera stream defaults to 640×480; additional YUV resolutions and the experimental 60 FPS camera request are available in settings.
+- Motion assistance predicts target movement and widens color tolerance for classic single-color targets.

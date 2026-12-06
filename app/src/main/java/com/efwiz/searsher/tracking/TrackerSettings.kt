@@ -1,7 +1,7 @@
 package com.efwiz.searsher.tracking
 
 data class TrackerConfig(
-    val pixelStep: Int = 2,
+    val pixelStep: Int = 1,
     val hueTolerance: Float = 9f,
     val saturationTolerance: Float = 0.18f,
     val lightingToleranceEv: Float = 0.65f,
@@ -33,10 +33,12 @@ data class AppSettings(
     val motionBlurAssist: Boolean = true
 ) {
     fun trackerConfig(): TrackerConfig = TrackerConfig(
+        // Quality 2 starts at full input sampling. The engine raises this step
+        // only when the measured processing time threatens the 30 FPS budget.
         pixelStep = when (quality.coerceIn(0, 2)) {
-            0 -> 5
-            1 -> 3
-            else -> 2
+            0 -> 4
+            1 -> 2
+            else -> 1
         },
         hueTolerance = hueTolerance.coerceIn(2f, 35f),
         saturationTolerance = saturationTolerance.coerceIn(0.03f, 0.50f),
