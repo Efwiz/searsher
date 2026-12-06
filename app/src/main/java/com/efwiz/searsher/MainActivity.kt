@@ -455,6 +455,12 @@ private fun HandTrackerScreen(
                     icon = { Icon(Icons.Default.Tune, contentDescription = null) },
                     label = { Text("Настройки") }
                 )
+                NavigationBarItem(
+                    selected = selectedPage == 2,
+                    onClick = { selectedPage = 2 },
+                    icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                    label = { Text("M3E") }
+                )
             }
         }
     ) { padding ->
@@ -474,7 +480,7 @@ private fun HandTrackerScreen(
                 settings = settings,
                 onOpenSettings = { selectedPage = 1 }
             )
-        } else {
+        } else if (selectedPage == 1) {
             SettingsPage(
                 modifier = Modifier.padding(padding),
                 settings = settings,
@@ -482,6 +488,8 @@ private fun HandTrackerScreen(
                 onReset = { onSettingsChange(AppSettings()) },
                 onExportDiagnostics = { DiagnosticLog.share(context) }
             )
+        } else {
+            M3EPlayground()
         }
     }
 }
