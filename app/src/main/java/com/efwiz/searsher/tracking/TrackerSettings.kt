@@ -10,7 +10,8 @@ data class TrackerConfig(
     val minRegionFraction: Float = 0.00018f,
     val searchRadius: Float = 0.22f,
     val reacquireAfterFrames: Int = 5,
-    val allowGlobalReacquire: Boolean = true
+    val allowGlobalReacquire: Boolean = true,
+    val motionBlurAssist: Boolean = true
 )
 
 data class AppSettings(
@@ -25,7 +26,11 @@ data class AppSettings(
     val showBoxes: Boolean = true,
     val showStats: Boolean = true,
     val dynamicColors: Boolean = true,
-    val themeMode: Int = 0
+    val themeMode: Int = 0,
+    val experimental60Fps: Boolean = false,
+    val analysisWidth: Int = 640,
+    val analysisHeight: Int = 480,
+    val motionBlurAssist: Boolean = true
 ) {
     fun trackerConfig(): TrackerConfig = TrackerConfig(
         pixelStep = when (quality.coerceIn(0, 2)) {
@@ -40,7 +45,8 @@ data class AppSettings(
         minRegionPixels = 3,
         minRegionFraction = minRegionPercent.coerceIn(0.005f, 0.20f) / 100f,
         searchRadius = searchRadius.coerceIn(0.08f, 0.50f),
-        allowGlobalReacquire = autoReacquire
+        allowGlobalReacquire = autoReacquire,
+        motionBlurAssist = motionBlurAssist
     )
 
     fun save(preferences: android.content.SharedPreferences) {
@@ -57,6 +63,10 @@ data class AppSettings(
             .putBoolean("showStats", showStats)
             .putBoolean("dynamicColors", dynamicColors)
             .putInt("themeMode", themeMode)
+            .putBoolean("experimental60Fps", experimental60Fps)
+            .putInt("analysisWidth", analysisWidth)
+            .putInt("analysisHeight", analysisHeight)
+            .putBoolean("motionBlurAssist", motionBlurAssist)
             .apply()
     }
 
@@ -73,7 +83,11 @@ data class AppSettings(
             showBoxes = preferences.getBoolean("showBoxes", true),
             showStats = preferences.getBoolean("showStats", true),
             dynamicColors = preferences.getBoolean("dynamicColors", true),
-            themeMode = preferences.getInt("themeMode", 0)
+            themeMode = preferences.getInt("themeMode", 0),
+            experimental60Fps = preferences.getBoolean("experimental60Fps", false),
+            analysisWidth = preferences.getInt("analysisWidth", 640),
+            analysisHeight = preferences.getInt("analysisHeight", 480),
+            motionBlurAssist = preferences.getBoolean("motionBlurAssist", true)
         )
     }
 }

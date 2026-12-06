@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
-import android.hardware.camera2.params.SessionConfiguration
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -103,6 +102,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.efwiz.searsher.camera.CameraLensOption
 import com.efwiz.searsher.camera.discoverCameraLenses
+import com.efwiz.searsher.camera.availableAnalysisResolutions
 import com.efwiz.searsher.tracking.AnalysisSnapshot
 import com.efwiz.searsher.tracking.AppSettings
 import com.efwiz.searsher.tracking.ColorTrackingEngine
@@ -246,6 +246,8 @@ private fun CameraTrackerScreen(
     var lensOptions by remember { mutableStateOf<List<CameraLensOption>>(emptyList()) }
     var selectedLens by remember { mutableStateOf<CameraLensOption?>(null) }
     var cameraError by remember { mutableStateOf<String?>(null) }
+    var analysisResolutions by remember { mutableStateOf<List<Size>>(listOf(Size(640, 480))) }
+    var captureModeLabel by remember { mutableStateOf("30 FPS") }
     var targets by remember { mutableStateOf<List<TrackSeed>>(emptyList()) }
     var results by remember { mutableStateOf<List<TrackResult>>(emptyList()) }
     var currentFps by remember { mutableStateOf(0f) }
@@ -271,7 +273,38 @@ private fun CameraTrackerScreen(
         } else null
     }
 
-    LaunchedEffect(provider, previewView, selectedLens, lifecycleOwner) {
+    LaunchedEffect(provider, selectedLens) {
+        val lens = selectedLens ?: return@LaunchedEffect
+        val available = runCatching { availableAnalysisResolutions(context, lens) }
+            .getOrDefault(emptyList())
+        analysisResolutions = available.ifEmpty { listOf(Size(640, 480)) }
+
+        val currentIsAvailable = analysisResolutions.any {
+            it.width == settings.analysisWidth && it.height == settings.analysisHeight
+        }
+        if (!currentIsAvailable) {
+            val fallback = analysisResolutions.minByOrNull {
+                kotlin.math.abs(it.width * it.height - 640 * 480)
+            }
+            if (fallback != null) {
+                onSettingsChange(settings.copy(
+                    analysisWidth = fallback.width,
+                    analysisHeight = fallback.height
+                ))
+            }
+        }
+    }
+
+    LaunchedEffect(
+        provider,
+        previewView,
+        selectedLens,
+        lifecycleOwner,
+        settings.analysisWidth,
+        settings.analysisHeight,
+        settings.experimental60Fps,
+        settings.motionBlurAssist
+    ) {
         val cameraProvider = provider ?: return@LaunchedEffect
         val view = previewView ?: return@LaunchedEffect
         val lens = selectedLens ?: return@LaunchedEffect
@@ -281,7 +314,7 @@ private fun CameraTrackerScreen(
         }
         val previewBuilder = Preview.Builder()
         val analysisBuilder = ImageAnalysis.Builder()
-            .setTargetResolution(Size(640, 480))
+            .setTargetResolution(Size(settings.analysisWidth, settings.analysisHeight))
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
 
@@ -290,7 +323,16 @@ private fun CameraTrackerScreen(
             Camera2Interop.Extender(analysisBuilder).setPhysicalCameraId(lens.physicalCameraId)
         }
 
-        val fpsRange = preferredFpsRange(context, lens)
+        val fpsRange = preferredFpsRange(context, lens, settings.experimental60Fps)
+        captureModeLabel = when {
+            !settings.experimental60Fps -> "30 FPS"
+            fpsRange == null -> "60 FPS недоступны"
+            fpsRange.upper >= 60 -> if (fpsRange.lower == 60) "60 FPS · fixed" else "60 FPS · range"
+            else -> "60 недоступны · 30 FPS"
+        }
+        val exposureCompensation = if (settings.motionBlurAssist) {
+            reducedMotionBlurExposureCompensation(context, lens)
+        } else null
         if (fpsRange != null) {
             Camera2Interop.Extender(previewBuilder).setCaptureRequestOption(
                 CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
@@ -299,6 +341,16 @@ private fun CameraTrackerScreen(
             Camera2Interop.Extender(analysisBuilder).setCaptureRequestOption(
                 CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
                 fpsRange
+            )
+        }
+        if (exposureCompensation != null && exposureCompensation != 0) {
+            Camera2Interop.Extender(previewBuilder).setCaptureRequestOption(
+                CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
+                exposureCompensation
+            )
+            Camera2Interop.Extender(analysisBuilder).setCaptureRequestOption(
+                CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
+                exposureCompensation
             )
         }
 
@@ -317,8 +369,9 @@ private fun CameraTrackerScreen(
                     config = currentSettings.trackerConfig()
                 )
                 val nowNs = SystemClock.elapsedRealtimeNanos()
-                // Publish overlay states at 30 Hz; analysis continues for every available camera frame.
-                if (nowNs - lastUiPostNs >= 33_000_000L) {
+                // Publish overlay states at 30 or 60 Hz; analysis continues for every available camera frame.
+                val overlayIntervalNs = if (currentSettings.experimental60Fps) 16_666_667L else 33_333_333L
+                if (nowNs - lastUiPostNs >= overlayIntervalNs) {
                     lastUiPostNs = nowNs
                     uiHandler.post {
                         results = snapshot.results
@@ -425,6 +478,7 @@ private fun CameraTrackerScreen(
                 results = results,
                 fps = currentFps,
                 processingMs = processingMs,
+                captureModeLabel = captureModeLabel,
                 settings = settings,
                 hint = hint,
                 onFacingChange = { facing = it },
@@ -449,6 +503,7 @@ private fun CameraTrackerScreen(
             SettingsPage(
                 modifier = Modifier.padding(padding),
                 settings = settings,
+                analysisResolutions = analysisResolutions,
                 onChange = onSettingsChange,
                 onReset = { onSettingsChange(AppSettings()) }
             )
@@ -468,6 +523,7 @@ private fun CameraPage(
     results: List<TrackResult>,
     fps: Float,
     processingMs: Float,
+    captureModeLabel: String,
     settings: AppSettings,
     hint: String,
     onFacingChange: (Int) -> Unit,
@@ -519,7 +575,7 @@ private fun CameraPage(
                 shape = RoundedCornerShape(50)
             ) {
                 Text(
-                    "30 FPS",
+                    captureModeLabel,
                     modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -651,7 +707,7 @@ private fun CameraPage(
                 )
                 MetricCard(
                     modifier = Modifier.weight(1f),
-                    label = "Анализ кадра",
+                    label = "Анализ · цель ≤5 мс",
                     value = String.format(Locale.US, "%.1f мс", processingMs),
                     icon = { Icon(Icons.Default.Visibility, contentDescription = null) }
                 )
@@ -819,6 +875,7 @@ private fun MetricCard(
 private fun SettingsPage(
     modifier: Modifier,
     settings: AppSettings,
+    analysisResolutions: List<Size>,
     onChange: (AppSettings) -> Unit,
     onReset: () -> Unit
 ) {
@@ -841,8 +898,50 @@ private fun SettingsPage(
         SettingsCard(
             icon = { Icon(Icons.Default.Speed, contentDescription = null) },
             title = "Производительность",
-            subtitle = "30 FPS · анализ каждого поступающего кадра"
+            subtitle = if (settings.experimental60Fps) "Экспериментальный запрос 60 FPS" else "30 FPS · стандартный профиль"
         ) {
+            SettingsSwitch(
+                title = "Экспериментальный профиль 60 FPS",
+                description = "Запрашивает у камеры 60 кадров/с и обновляет рамки с интервалом до 16,7 мс. Требует поддержки сенсора и комбинации разрешения.",
+                checked = settings.experimental60Fps,
+                onCheckedChange = { onChange(settings.copy(experimental60Fps = it)) }
+            )
+            Text(
+                "Разрешение входного потока",
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                "По умолчанию 640 × 480. Выбор ограничен форматами YUV, которые камера сообщает для выбранного модуля.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                analysisResolutions.forEach { resolution ->
+                    val selected = settings.analysisWidth == resolution.width &&
+                        settings.analysisHeight == resolution.height
+                    FilterChip(
+                        selected = selected,
+                        onClick = {
+                            onChange(settings.copy(
+                                analysisWidth = resolution.width,
+                                analysisHeight = resolution.height
+                            ))
+                        },
+                        label = {
+                            Text(resolutionLabel(resolution))
+                        }
+                    )
+                }
+            }
+            SettingsSwitch(
+                title = "Помощь при быстром движении",
+                description = "Прогнозирует положение цели и временно расширяет допуск цвета при быстром движении и смазе. Камера слегка уменьшает экспозицию, если это поддерживается.",
+                checked = settings.motionBlurAssist,
+                onCheckedChange = { onChange(settings.copy(motionBlurAssist = it)) }
+            )
             Text("Детализация обработки", fontWeight = FontWeight.SemiBold)
             Text(
                 when (settings.quality) {
@@ -871,7 +970,7 @@ private fun SettingsPage(
                 )
             }
             Text(
-                "Максимум использует шаг 2 пикселя по входному кадру. Реальная частота зависит от камеры и текущей нагрузки телефона.",
+                "Цель анализа — до 5 мс на кадр, но это не гарантируется. Фактическое время зависит от размера кадра, числа целей, камеры и температуры устройства. Для максимальной скорости выбери 480p и «Максимум».",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1076,17 +1175,45 @@ private fun SettingsSwitch(
     }
 }
 
-private fun preferredFpsRange(context: Context, lens: CameraLensOption): Range<Int>? {
-    val cameraId = lens.logicalCameraId ?: return null
+private fun preferredFpsRange(
+    context: Context,
+    lens: CameraLensOption,
+    experimental60Fps: Boolean
+): Range<Int>? {
+    val cameraId = lens.physicalCameraId ?: lens.logicalCameraId ?: return null
     val manager = context.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
     val characteristics = runCatching { manager.getCameraCharacteristics(cameraId) }.getOrNull() ?: return null
     val available = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
         ?: return null
 
+    if (experimental60Fps) {
+        return available.firstOrNull { it.lower == 60 && it.upper == 60 }
+            ?: available
+                .filter { it.lower <= 60 && it.upper >= 60 && it.upper >= 60 }
+                .minByOrNull { it.upper - it.lower }
+            ?: available.firstOrNull { it.lower == 30 && it.upper == 30 }
+            ?: available.filter { it.lower <= 30 && it.upper >= 30 }.minByOrNull { it.upper - it.lower }
+    }
+
     return available.firstOrNull { it.lower == 30 && it.upper == 30 }
-        ?: available
-            .filter { it.lower <= 30 && it.upper >= 30 }
-            .minByOrNull { it.upper - it.lower }
+        ?: available.filter { it.lower <= 30 && it.upper >= 30 }.minByOrNull { it.upper - it.lower }
+}
+
+private fun reducedMotionBlurExposureCompensation(
+    context: Context,
+    lens: CameraLensOption
+): Int? {
+    val cameraId = lens.physicalCameraId ?: lens.logicalCameraId ?: return null
+    val manager = context.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+    val characteristics = runCatching { manager.getCameraCharacteristics(cameraId) }.getOrNull() ?: return null
+    val range = characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: return null
+    if (range.lower >= 0) return null
+    return (-1).coerceIn(range.lower, range.upper)
+}
+
+private fun resolutionLabel(size: Size): String = when {
+    size.width == 640 && size.height == 480 -> "480p · 640×480"
+    else -> "${size.width}×${size.height}"
 }
 
 private fun hexColor(color: Int): String =

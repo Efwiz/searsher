@@ -243,7 +243,6 @@ class ColorTrackingEngine {
         val bottom = if (roiOnly) min(frame.height - 1, centerGridY + radiusY) else frame.height - 1
 
         val total = frame.count
-        mask.fill(0, 0, total)
         for (y in top..bottom) {
             var index = y * frame.width + left
             for (x in left..right) {
@@ -258,10 +257,8 @@ class ColorTrackingEngine {
                     saturationTolerance = config.saturationTolerance,
                     lightingToleranceEv = config.lightingToleranceEv
                 )
-                if (error <= 1f) {
-                    mask[index] = 1
-                    errorMap[index] = error
-                }
+                mask[index] = if (error <= 1f) 1 else 0
+                if (error <= 1f) errorMap[index] = error
                 index++
             }
         }

@@ -28,3 +28,13 @@ gradle testDebugUnitTest
 \`\`\`
 
 It uploads \`app-debug.apk\` as the \`searsher-debug-apk\` artifact.
+
+
+## Experimental high-frame-rate tracking
+
+- Experimental 60 FPS capture profile requests a 60 FPS Camera2 AE range when the camera exposes one.
+- Overlay updates are scheduled at up to 60 Hz in this mode.
+- Analyzer resolution can be selected from YUV sizes reported by Camera2. The default is 640×480 for lower processing cost.
+- Motion assistance predicts target movement and temporarily widens color tolerance when a tracked region moves quickly.
+- Optional negative AE exposure compensation can reduce blur on devices that support it, at the cost of a darker preview.
+- The analysis-time metric is measured locally. 5 ms is an optimization goal, not a guaranteed camera-to-display latency.

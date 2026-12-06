@@ -1,6 +1,9 @@
 package com.efwiz.searsher.camera
 
 import android.content.Context
+import android.graphics.ImageFormat
+import android.hardware.camera2.params.StreamConfigurationMap
+import android.util.Size
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.os.Build
@@ -135,3 +138,49 @@ fun discoverCameraLenses(
 
 private fun formatRatio(value: Float): String =
     String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
+
+
+/**
+ * Returns common YUV_420_888 sizes that Camera2 reports for the selected module.
+ * The list is deliberately capped at practical tracker resolutions.
+ */
+fun availableAnalysisResolutions(
+    context: Context,
+    lens: CameraLensOption
+): List<Size> {
+    val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+    val cameraIds = listOfNotNull(lens.physicalCameraId, lens.logicalCameraId).distinct()
+    val reported = cameraIds.asSequence()
+        .mapNotNull { id ->
+            runCatching { manager.getCameraCharacteristics(id) }.getOrNull()
+        }
+        .mapNotNull { characteristics ->
+            characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        }
+        .flatMap { map ->
+            (map.getOutputSizes(ImageFormat.YUV_420_888) ?: emptyArray()).asSequence()
+        }
+        .filter { it.width >= 320 && it.height >= 240 && it.width <= 1920 && it.height <= 1080 }
+        .distinctBy { it.width to it.height }
+        .toList()
+
+    val preferred = listOf(
+        320 to 240,
+        640 to 480,
+        854 to 480,
+        1280 to 720,
+        1280 to 960,
+        1920 to 1080
+    )
+    val selected = preferred.mapNotNull { (width, height) ->
+        reported.firstOrNull { it.width == width && it.height == height }
+    }.toMutableList()
+
+    if (selected.isEmpty()) {
+        selected += reported
+            .sortedBy { it.width.toLong() * it.height }
+            .take(6)
+    }
+    return selected.distinctBy { it.width to it.height }
+        .sortedBy { it.width.toLong() * it.height }
+}
