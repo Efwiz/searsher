@@ -1,19 +1,30 @@
 # Searsher
 
-Android camera color-tracking app for selecting and following multiple colors in a live camera preview.
+A native Android live camera color tracker built with Kotlin, Jetpack Compose, Material 3 and CameraX.
+
+## What it does
+
+- Live preview from the front or rear camera.
+- Lists the available CameraX physical lenses. On multi-camera phones, this can include the ultra-wide module and telephoto modules.
+- Tap any point in the preview to sample a small patch of pixels with the pipette.
+- Tracks up to eight sampled colors at once and draws a live bounding box around matching regions.
+- Performs frame sampling and tracking locally on the phone. No video is uploaded or saved.
+
+## Device support
+
+- Android 8.0 (API 26) and newer.
+- Camera permission required.
+- Physical lens availability depends on what the device firmware exposes through Camera2/CameraX. If a physical lens cannot be opened, the app falls back to the main camera.
 
 ## Build
 
-GitHub Actions builds a debug APK on every push. The APK is uploaded as the `searsher-debug-apk` workflow artifact.
+Open the project in Android Studio or use the included GitHub Actions workflow.
 
-## Requirements
+The workflow runs:
 
-- Android 8.0+ (API 26+)
-- Camera permission
+\`\`\`bash
+gradle clean assembleDebug
+gradle testDebugUnitTest
+\`\`\`
 
-## Features
-
-- Front/rear camera selection
-- CameraX physical-lens selection when exposed by the device
-- Tap-to-pick multiple colors
-- Live color-region tracking with overlay markers
+It uploads \`app-debug.apk\` as the \`searsher-debug-apk\` artifact.
