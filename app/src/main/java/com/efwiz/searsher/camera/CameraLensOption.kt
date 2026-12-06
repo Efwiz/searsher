@@ -1,5 +1,10 @@
 package com.efwiz.searsher.camera
 
+import android.content.Context
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.os.Build
+import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -9,65 +14,124 @@ import kotlin.math.abs
 data class CameraLensOption(
     val key: String,
     val label: String,
-    val zoomRatio: Float,
     val facing: Int,
     val selector: CameraSelector,
-    val isPhysical: Boolean
+    val physicalCameraId: String? = null,
+    val logicalCameraId: String? = null,
+    val zoomRatio: Float? = null,
+    val isPhysical: Boolean = false
 )
 
 fun discoverCameraLenses(
+    context: Context,
     provider: ProcessCameraProvider,
     facing: Int
 ): List<CameraLensOption> {
     val matching = provider.availableCameraInfos.filter { it.lensFacing == facing }
-    val logical = matching.firstOrNull() ?: return emptyList()
+    val logicalInfo = matching.firstOrNull() ?: return emptyList()
+    val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+    val logicalId = runCatching { Camera2CameraInfo.from(logicalInfo).cameraId }.getOrNull()
+    val logicalCharacteristics = logicalId?.let {
+        runCatching { cameraManager.getCameraCharacteristics(it) }.getOrNull()
+    }
+
+    val focalLengths = logicalCharacteristics
+        ?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+        ?.sorted()
+        .orEmpty()
+    val referenceFocalLength = focalLengths.getOrNull(focalLengths.size / 2) ?: 4.5f
+
     val result = mutableListOf(
         CameraLensOption(
-            key = "logical-$facing",
-            label = if (facing == CameraSelector.LENS_FACING_FRONT) "1× · Фронтальная" else "1× · Основная",
-            zoomRatio = 1f,
+            key = "main-$facing",
+            label = if (facing == CameraSelector.LENS_FACING_FRONT) "Фронтальная" else "Основная · 1×",
             facing = facing,
-            selector = logical.cameraSelector,
-            isPhysical = false
+            selector = logicalInfo.cameraSelector,
+            logicalCameraId = logicalId
         )
     )
 
-    if (facing == CameraSelector.LENS_FACING_BACK) {
-        logical.physicalCameraInfos
-            .map { info -> info to runCatching { info.intrinsicZoomRatio }.getOrDefault(1f) }
-            .filter { (_, ratio) -> abs(ratio - 1f) > 0.08f }
-            .sortedBy { (_, ratio) -> ratio }
-            .forEachIndexed { index, (physical, ratio) ->
+    val seenIds = HashSet<String>()
+    if (facing == CameraSelector.LENS_FACING_BACK &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+        logicalCharacteristics != null
+    ) {
+        val physicalIds = runCatching { logicalCharacteristics.physicalCameraIds }.getOrDefault(emptySet())
+        physicalIds.forEach { physicalId ->
+            val physicalCharacteristics = runCatching {
+                cameraManager.getCameraCharacteristics(physicalId)
+            }.getOrNull() ?: return@forEach
+            val focal = physicalCharacteristics
+                .get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                ?.firstOrNull() ?: return@forEach
+            val ratio = focal / referenceFocalLength.coerceAtLeast(0.1f)
+            if (ratio in 0.15f..4.5f && abs(ratio - 1f) > 0.12f) {
                 val label = when {
-                    ratio < 1f -> "${String.format(Locale.getDefault(), "%.1f", ratio)}× · Ультраширик"
-                    else -> "${String.format(Locale.getDefault(), "%.1f", ratio)}× · Телефото"
+                    ratio < 0.88f -> "\${formatRatio(ratio)}× · Ультраширик"
+                    ratio > 1.25f -> "\${formatRatio(ratio)}× · Телефото"
+                    else -> "\${formatRatio(ratio)}× · Доп. модуль"
                 }
                 result += CameraLensOption(
-                    key = "physical-$facing-$index",
+                    key = "physical-$physicalId",
                     label = label,
-                    zoomRatio = ratio,
                     facing = facing,
-                    selector = physical.cameraSelector,
+                    selector = logicalInfo.cameraSelector,
+                    physicalCameraId = physicalId,
+                    logicalCameraId = logicalId,
                     isPhysical = true
                 )
+                seenIds += physicalId
             }
+        }
     }
 
-    // Some devices expose auxiliary cameras as independent CameraX entries.
+    // Some vendor stacks expose the auxiliary lens as a separate CameraX camera.
     matching.drop(1).forEachIndexed { index, info ->
-        val ratio = runCatching { info.intrinsicZoomRatio }.getOrDefault(1f)
-        if (result.none { abs(it.zoomRatio - ratio) < 0.08f }) {
+        val id = runCatching { Camera2CameraInfo.from(info).cameraId }.getOrNull() ?: return@forEachIndexed
+        if (id in seenIds) return@forEachIndexed
+        val characteristics = runCatching { cameraManager.getCameraCharacteristics(id) }.getOrNull()
+        val focal = characteristics
+            ?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+            ?.firstOrNull()
+        val ratio = if (focal != null) focal / referenceFocalLength.coerceAtLeast(0.1f) else 1f
+        val label = when {
+            ratio < 0.88f -> "\${formatRatio(ratio)}× · Ультраширик"
+            ratio > 1.25f -> "\${formatRatio(ratio)}× · Телефото"
+            else -> "Дополнительная камера \${index + 1}"
+        }
+        result += CameraLensOption(
+            key = "standalone-$id",
+            label = label,
+            facing = facing,
+            selector = info.cameraSelector,
+            logicalCameraId = id
+        )
+        seenIds += id
+    }
+
+    // Fallback: some firmware hides physical IDs but exposes a sub-1x zoom range
+    // on the logical camera. CameraX then lets the camera HAL select the wide module.
+    if (facing == CameraSelector.LENS_FACING_BACK &&
+        result.none { it.label.contains("Ультраширик") } &&
+        logicalCharacteristics != null &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+    ) {
+        val range = logicalCharacteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+        val minimum = range?.lower ?: 1f
+        if (minimum in 0.35f..0.92f) {
             result += CameraLensOption(
-                key = "separate-$facing-$index",
-                label = if (ratio < 1f) "${String.format(Locale.getDefault(), "%.1f", ratio)}× · Широкоугольный"
-                        else "${String.format(Locale.getDefault(), "%.1f", ratio)}× · Камера",
-                zoomRatio = ratio,
+                key = "logical-wide",
+                label = "\${formatRatio(minimum)}× · Ультраширик (авто)",
                 facing = facing,
-                selector = info.cameraSelector,
-                isPhysical = false
+                selector = logicalInfo.cameraSelector,
+                logicalCameraId = logicalId,
+                zoomRatio = minimum
             )
         }
     }
 
     return result
 }
+
+private fun formatRatio(value: Float): String =
+    String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')

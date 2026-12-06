@@ -3,16 +3,22 @@ package com.efwiz.searsher
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Color as AndroidColor
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.SessionConfiguration
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Range
 import android.util.Size
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
@@ -20,6 +26,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,11 +46,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SwitchCamera
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -52,15 +65,23 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,9 +92,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size as ComposeSize
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,6 +103,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.efwiz.searsher.camera.CameraLensOption
 import com.efwiz.searsher.camera.discoverCameraLenses
+import com.efwiz.searsher.tracking.AnalysisSnapshot
+import com.efwiz.searsher.tracking.AppSettings
 import com.efwiz.searsher.tracking.ColorTrackingEngine
 import com.efwiz.searsher.tracking.TrackResult
 import com.efwiz.searsher.tracking.TrackSeed
@@ -95,37 +118,49 @@ import kotlin.coroutines.resumeWithException
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent {
-            SearsherTheme {
-                SearsherApp()
-            }
-        }
+        setContent { SearsherApp() }
     }
 }
 
 @Composable
-private fun SearsherTheme(content: @Composable () -> Unit) {
-    val colors = lightColorScheme(
-        primary = Color(0xFF6750A4),
-        onPrimary = Color.White,
-        primaryContainer = Color(0xFFEADDFF),
-        onPrimaryContainer = Color(0xFF21005D),
-        secondary = Color(0xFF006B60),
-        onSecondary = Color.White,
-        secondaryContainer = Color(0xFFB7F0E7),
-        background = Color(0xFFF8F6FC),
-        surface = Color(0xFFFFFFFF),
-        surfaceVariant = Color(0xFFF0ECF5),
-        onSurface = Color(0xFF1D1B20),
-        onSurfaceVariant = Color(0xFF49454F),
-        outline = Color(0xFF79747E)
-    )
-    MaterialTheme(colorScheme = colors, content = content)
+private fun SearsherTheme(settings: AppSettings, content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val systemDark = isSystemInDarkTheme()
+    val dark = when (settings.themeMode) {
+        1 -> false
+        2 -> true
+        else -> systemDark
+    }
+    val scheme = if (settings.dynamicColors && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    } else if (dark) {
+        darkColorScheme(
+            primary = Color(0xFFD0BCFF),
+            secondary = Color(0xFF80D8CB),
+            surface = Color(0xFF17151C),
+            background = Color(0xFF111016)
+        )
+    } else {
+        lightColorScheme(
+            primary = Color(0xFF6750A4),
+            secondary = Color(0xFF006B60),
+            primaryContainer = Color(0xFFEADDFF),
+            background = Color(0xFFF7F5FA),
+            surface = Color(0xFFFFFBFF)
+        )
+    }
+    MaterialTheme(colorScheme = scheme, content = content)
 }
 
 @Composable
 private fun SearsherApp() {
     val context = LocalContext.current
+    val preferences = remember(context) {
+        context.getSharedPreferences("searsher_settings", Context.MODE_PRIVATE)
+    }
+    var settings by remember { mutableStateOf(AppSettings.load(preferences)) }
+    LaunchedEffect(settings) { settings.save(preferences) }
+
     var hasPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -134,74 +169,78 @@ private fun SearsherApp() {
     }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasPermission = granted
-    }
+    ) { granted -> hasPermission = granted }
 
     LaunchedEffect(Unit) {
         if (!hasPermission) permissionLauncher.launch(Manifest.permission.CAMERA)
     }
 
-    if (hasPermission) {
-        CameraTrackerScreen()
-    } else {
-        PermissionScreen(
-            onRequestPermission = {
-                permissionLauncher.launch(Manifest.permission.CAMERA)
-            }
-        )
-    }
-}
-
-@Composable
-private fun PermissionScreen(onRequestPermission: () -> Unit) {
-    Scaffold(containerColor = Color(0xFFF8F6FC)) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(28.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Surface(
-                modifier = Modifier.size(92.dp),
-                shape = CircleShape,
-                color = Color(0xFFEADDFF)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Default.CameraAlt,
-                        contentDescription = null,
-                        tint = Color(0xFF6750A4),
-                        modifier = Modifier.size(42.dp)
-                    )
+    SearsherTheme(settings) {
+        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            if (hasPermission) {
+                CameraTrackerScreen(
+                    settings = settings,
+                    onSettingsChange = { settings = it }
+                )
+            } else {
+                PermissionScreen {
+                    permissionLauncher.launch(Manifest.permission.CAMERA)
                 }
-            }
-            Spacer(Modifier.height(22.dp))
-            Text("Нужен доступ к камере", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Searsher использует изображение только для поиска выбранных цветов на устройстве. Видео не сохраняется и никуда не отправляется.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(22.dp))
-            Button(onClick = onRequestPermission) {
-                Text("Разрешить камеру")
             }
         }
     }
 }
 
 @Composable
-private fun CameraTrackerScreen() {
+private fun PermissionScreen(onRequestPermission: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Surface(
+            modifier = Modifier.size(100.dp),
+            shape = RoundedCornerShape(34.dp),
+            color = MaterialTheme.colorScheme.primaryContainer
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    Icons.Default.CameraAlt,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(46.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+        Text("Камера нужна для трекинга", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Изображение обрабатывается локально на телефоне. Searsher не записывает видео и не отправляет кадры в сеть.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(Modifier.height(24.dp))
+        Button(onClick = onRequestPermission) { Text("Разрешить камеру") }
+    }
+}
+
+@OptIn(ExperimentalCamera2Interop::class)
+@Composable
+private fun CameraTrackerScreen(
+    settings: AppSettings,
+    onSettingsChange: (AppSettings) -> Unit
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val engine = remember { ColorTrackingEngine() }
     val uiHandler = remember { Handler(Looper.getMainLooper()) }
+    val currentSettings by rememberUpdatedState(settings)
 
-    var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    var selectedPage by remember { mutableStateOf(0) }
+    var provider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     var previewView by remember { mutableStateOf<PreviewView?>(null) }
     var facing by remember { mutableStateOf(CameraSelector.LENS_FACING_BACK) }
     var lensOptions by remember { mutableStateOf<List<CameraLensOption>>(emptyList()) }
@@ -209,64 +248,86 @@ private fun CameraTrackerScreen() {
     var cameraError by remember { mutableStateOf<String?>(null) }
     var targets by remember { mutableStateOf<List<TrackSeed>>(emptyList()) }
     var results by remember { mutableStateOf<List<TrackResult>>(emptyList()) }
-    var hint by remember { mutableStateOf("Нажми на объект в окне камеры, чтобы добавить его цвет") }
+    var currentFps by remember { mutableStateOf(0f) }
+    var processingMs by remember { mutableStateOf(0f) }
+    var hint by remember { mutableStateOf("Коснись цвета на изображении, чтобы добавить цель") }
 
     LaunchedEffect(context) {
-        try {
-            cameraProvider = awaitCameraProvider(context)
-        } catch (error: Exception) {
-            cameraError = "Не удалось подготовить камеру: ${error.localizedMessage ?: "неизвестная ошибка"}"
-        }
+        runCatching { awaitCameraProvider(context) }
+            .onSuccess { provider = it }
+            .onFailure { cameraError = "Не удалось открыть CameraX: \${it.localizedMessage ?: "ошибка"}" }
     }
 
-    LaunchedEffect(cameraProvider, facing) {
-        val provider = cameraProvider ?: return@LaunchedEffect
-        val discovered = discoverCameraLenses(provider, facing)
+    LaunchedEffect(provider, facing) {
+        val cameraProvider = provider ?: return@LaunchedEffect
+        val discovered = runCatching {
+            discoverCameraLenses(context, cameraProvider, facing)
+        }.getOrElse { emptyList() }
         lensOptions = discovered
         selectedLens = discovered.firstOrNull()
-        if (discovered.isEmpty()) {
-            cameraError = if (facing == CameraSelector.LENS_FACING_FRONT) {
-                "Фронтальная камера не найдена"
-            } else {
-                "Задняя камера не найдена"
-            }
-        } else {
-            cameraError = null
-        }
+        cameraError = if (discovered.isEmpty()) {
+            if (facing == CameraSelector.LENS_FACING_FRONT) "Фронтальная камера не найдена"
+            else "Задняя камера не найдена"
+        } else null
     }
 
-    LaunchedEffect(cameraProvider, previewView, selectedLens, lifecycleOwner) {
-        val provider = cameraProvider ?: return@LaunchedEffect
+    LaunchedEffect(provider, previewView, selectedLens, lifecycleOwner) {
+        val cameraProvider = provider ?: return@LaunchedEffect
         val view = previewView ?: return@LaunchedEffect
         val lens = selectedLens ?: return@LaunchedEffect
 
-        val executor = Executors.newSingleThreadExecutor()
-        val preview = Preview.Builder()
-            .setTargetResolution(Size(480, 640))
-            .build()
-        val analysis = ImageAnalysis.Builder()
-            .setTargetResolution(Size(480, 640))
+        val executor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "Searsher-Analyzer").apply { priority = Thread.MAX_PRIORITY }
+        }
+        val previewBuilder = Preview.Builder()
+        val analysisBuilder = ImageAnalysis.Builder()
+            .setTargetResolution(Size(640, 480))
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-            .build()
+            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
 
+        if (lens.physicalCameraId != null) {
+            Camera2Interop.Extender(previewBuilder).setPhysicalCameraId(lens.physicalCameraId)
+            Camera2Interop.Extender(analysisBuilder).setPhysicalCameraId(lens.physicalCameraId)
+        }
+
+        val fpsRange = preferredFpsRange(context, lens)
+        if (fpsRange != null) {
+            Camera2Interop.Extender(previewBuilder).setCaptureRequestOption(
+                CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                fpsRange
+            )
+            Camera2Interop.Extender(analysisBuilder).setCaptureRequestOption(
+                CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                fpsRange
+            )
+        }
+
+        val preview = previewBuilder.build()
+        val analysis = analysisBuilder.build()
         view.scaleType = PreviewView.ScaleType.FILL_CENTER
-        view.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        view.implementationMode = PreviewView.ImplementationMode.PERFORMANCE
         preview.setSurfaceProvider(view.surfaceProvider)
 
-        var lastUiUpdate = 0L
+        var lastUiPostNs = 0L
         analysis.setAnalyzer(executor) { image ->
             try {
-                val newResults = engine.analyze(
+                val snapshot: AnalysisSnapshot = engine.analyze(
                     image = image,
-                    mirrorX = lens.facing == CameraSelector.LENS_FACING_FRONT
+                    mirrorX = lens.facing == CameraSelector.LENS_FACING_FRONT,
+                    config = currentSettings.trackerConfig()
                 )
-                val now = SystemClock.elapsedRealtime()
-                if (now - lastUiUpdate >= 75L) {
-                    lastUiUpdate = now
-                    uiHandler.post { results = newResults }
+                val nowNs = SystemClock.elapsedRealtimeNanos()
+                // Publish overlay states at 30 Hz; analysis continues for every available camera frame.
+                if (nowNs - lastUiPostNs >= 33_000_000L) {
+                    lastUiPostNs = nowNs
+                    uiHandler.post {
+                        results = snapshot.results
+                        currentFps = snapshot.fps
+                        processingMs = snapshot.processingMs
+                    }
                 }
             } catch (_: Exception) {
-                // A single malformed frame must not stop the camera analysis pipeline.
+                // Keep the pipeline alive when an individual vendor frame is malformed.
             } finally {
                 image.close()
             }
@@ -274,49 +335,46 @@ private fun CameraTrackerScreen() {
 
         var bound = false
         try {
-            provider.unbindAll()
-            provider.bindToLifecycle(lifecycleOwner, lens.selector, preview, analysis)
+            cameraProvider.unbindAll()
+            val camera = cameraProvider.bindToLifecycle(
+                lifecycleOwner,
+                lens.selector,
+                preview,
+                analysis
+            )
             bound = true
-            cameraError = null
-        } catch (firstError: Exception) {
-            val fallback = lensOptions.firstOrNull()
-            if (lens.isPhysical && fallback != null && fallback.key != lens.key) {
-                try {
-                    provider.bindToLifecycle(lifecycleOwner, fallback.selector, preview, analysis)
-                    bound = true
-                    cameraError = "Этот модуль недоступен в текущей конфигурации. Включена основная камера."
-                    uiHandler.post { selectedLens = fallback }
-                } catch (fallbackError: Exception) {
-                    cameraError = "Камера не запустилась: ${fallbackError.localizedMessage ?: "ошибка CameraX"}"
-                }
-            } else {
-                cameraError = "Камера не запустилась: ${firstError.localizedMessage ?: "ошибка CameraX"}"
+            lens.zoomRatio?.let { ratio ->
+                runCatching { camera.cameraControl.setZoomRatio(ratio) }
             }
+            cameraError = null
+        } catch (error: Exception) {
+            cameraError = "Не удалось запустить этот модуль: \${error.localizedMessage ?: "CameraX"}"
         }
 
         try {
             awaitCancellation()
         } finally {
-            if (bound) runCatching { provider.unbind(preview, analysis) }
+            analysis.clearAnalyzer()
+            if (bound) runCatching { cameraProvider.unbind(preview, analysis) }
             executor.shutdownNow()
         }
     }
 
     fun addTargetAt(x: Float, y: Float) {
-        if (targets.size >= 8) {
-            hint = "Можно отслеживать до 8 цветов одновременно"
+        if (targets.size >= 12) {
+            hint = "Достигнут лимит · можно отслеживать до 12 цветов"
             return
         }
         val sampled = engine.sampleAt(x, y)
         if (sampled == null) {
-            hint = "Подожди, пока камера передаст первый кадр"
+            hint = "Подожди первый кадр камеры и нажми ещё раз"
             return
         }
         val hsv = FloatArray(3)
-        AndroidColor.colorToHSV(sampled, hsv)
+        android.graphics.Color.colorToHSV(sampled, hsv)
         val seed = TrackSeed(
             id = SystemClock.elapsedRealtimeNanos(),
-            name = "Цвет ${targets.size + 1}",
+            name = "Цвет \${targets.size + 1}",
             colorArgb = sampled,
             hue = hsv[0],
             saturation = hsv[1],
@@ -326,7 +384,7 @@ private fun CameraTrackerScreen() {
         )
         targets = targets + seed
         engine.setTargets(targets)
-        hint = "${seed.name} сохранён · касайся других областей, чтобы добавить ещё"
+        hint = "\${seed.name} добавлен · ищу похожую область рядом с точкой"
     }
 
     fun removeTarget(id: Long) {
@@ -336,395 +394,699 @@ private fun CameraTrackerScreen() {
         hint = "Цвет удалён"
     }
 
-    Scaffold(containerColor = Color(0xFFF8F6FC)) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Header(
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = selectedPage == 0,
+                    onClick = { selectedPage = 0 },
+                    icon = { Icon(Icons.Default.CameraAlt, contentDescription = null) },
+                    label = { Text("Камера") }
+                )
+                NavigationBarItem(
+                    selected = selectedPage == 1,
+                    onClick = { selectedPage = 1 },
+                    icon = { Icon(Icons.Default.Tune, contentDescription = null) },
+                    label = { Text("Настройки") }
+                )
+            }
+        }
+    ) { padding ->
+        if (selectedPage == 0) {
+            CameraPage(
+                modifier = Modifier.padding(padding),
+                facing = facing,
+                lensOptions = lensOptions,
+                selectedLens = selectedLens,
+                cameraError = cameraError,
                 targetCount = targets.size,
+                targets = targets,
+                results = results,
+                fps = currentFps,
+                processingMs = processingMs,
+                settings = settings,
+                hint = hint,
+                onFacingChange = { facing = it },
+                onLensSelected = { selectedLens = it },
                 onFlipCamera = {
                     facing = if (facing == CameraSelector.LENS_FACING_BACK) {
                         CameraSelector.LENS_FACING_FRONT
-                    } else {
-                        CameraSelector.LENS_FACING_BACK
-                    }
-                }
+                    } else CameraSelector.LENS_FACING_BACK
+                },
+                onPreviewReady = { previewView = it },
+                onTap = { x, y -> addTargetAt(x, y) },
+                onRemove = { removeTarget(it) },
+                onClear = {
+                    targets = emptyList()
+                    engine.setTargets(emptyList())
+                    results = emptyList()
+                    hint = "Все цвета очищены"
+                },
+                onOpenSettings = { selectedPage = 1 }
             )
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(0.75f)
-                    .clip(RoundedCornerShape(30.dp))
-                    .background(Color(0xFF17151B))
-                    .pointerInput(targets.size) {
-                        detectTapGestures { offset ->
-                            if (size.width > 0 && size.height > 0) {
-                                val normalizedX = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                                val normalizedY = (offset.y / size.height.toFloat()).coerceIn(0f, 1f)
-                                addTargetAt(normalizedX, normalizedY)
-                            }
-                        }
-                    }
-            ) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { viewContext ->
-                        PreviewView(viewContext).apply {
-                            scaleType = PreviewView.ScaleType.FILL_CENTER
-                            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                            previewView = this
-                        }
-                    },
-                    update = { previewView = it }
-                )
-
-                Canvas(Modifier.fillMaxSize()) {
-                    results.forEach { result ->
-                        val seed = targets.firstOrNull { it.id == result.id } ?: return@forEach
-                        val color = Color(seed.colorArgb)
-                        if (result.visible) {
-                            val left = result.left * size.width
-                            val top = result.top * size.height
-                            val right = result.right * size.width
-                            val bottom = result.bottom * size.height
-                            drawRoundRect(
-                                color = color,
-                                topLeft = Offset(left, top),
-                                size = ComposeSize(
-                                    (right - left).coerceAtLeast(1f),
-                                    (bottom - top).coerceAtLeast(1f)
-                                ),
-                                cornerRadius = CornerRadius(14.dp.toPx()),
-                                style = Stroke(width = 2.5.dp.toPx())
-                            )
-                            drawCircle(
-                                color = color,
-                                radius = 7.dp.toPx(),
-                                center = Offset(
-                                    result.centerX * size.width,
-                                    result.centerY * size.height
-                                )
-                            )
-                            drawCircle(
-                                color = Color.White,
-                                radius = 2.2.dp.toPx(),
-                                center = Offset(
-                                    result.centerX * size.width,
-                                    result.centerY * size.height
-                                )
-                            )
-                        }
-                    }
-                }
-
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(14.dp)
-                ) {
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.48f),
-                        shape = RoundedCornerShape(50)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF64D99A))
-                            )
-                            Text(
-                                "LIVE",
-                                color = Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.sp
-                            )
-                        }
-                    }
-                }
-
-                if (targets.isEmpty()) {
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(14.dp),
-                        shape = RoundedCornerShape(50),
-                        color = Color.Black.copy(alpha = 0.52f)
-                    ) {
-                        Text(
-                            "Коснись цвета на изображении",
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                            fontSize = 13.sp
-                        )
-                    }
-                }
-
-                if (cameraError != null) {
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(22.dp),
-                        shape = RoundedCornerShape(20.dp),
-                        color = Color(0xFF2C2931).copy(alpha = 0.92f)
-                    ) {
-                        Text(
-                            cameraError.orEmpty(),
-                            color = Color.White,
-                            modifier = Modifier.padding(16.dp),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-                }
-            }
-
-            Text(
-                hint,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text("Камера", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    FilterChip(
-                        selected = facing == CameraSelector.LENS_FACING_BACK,
-                        onClick = { facing = CameraSelector.LENS_FACING_BACK },
-                        label = { Text("Задняя") },
-                        leadingIcon = if (facing == CameraSelector.LENS_FACING_BACK) {
-                            { Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                        } else null
-                    )
-                    FilterChip(
-                        selected = facing == CameraSelector.LENS_FACING_FRONT,
-                        onClick = { facing = CameraSelector.LENS_FACING_FRONT },
-                        label = { Text("Передняя") },
-                        leadingIcon = if (facing == CameraSelector.LENS_FACING_FRONT) {
-                            { Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                        } else null
-                    )
-                }
-                Text(
-                    "Модуль объектива",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    lensOptions.forEach { option ->
-                        FilterChip(
-                            selected = selectedLens?.key == option.key,
-                            onClick = { selectedLens = option },
-                            label = { Text(option.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                        )
-                    }
-                }
-                if (facing == CameraSelector.LENS_FACING_BACK && lensOptions.size == 1) {
-                    Text(
-                        "Прошивка не предоставила дополнительные физические объективы через CameraX.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Отслеживание", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text(
-                        "Несколько цветов одновременно",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = Color(0xFFEADDFF)
-                ) {
-                    Text(
-                        "${targets.size}/8",
-                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
-                        color = Color(0xFF4F378B),
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            if (targets.isEmpty()) {
-                Card(
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color.White)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(18.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        Surface(
-                            modifier = Modifier.size(46.dp),
-                            shape = RoundedCornerShape(16.dp),
-                            color = Color(0xFFEDE7F6)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Default.Add,
-                                    contentDescription = null,
-                                    tint = Color(0xFF6750A4)
-                                )
-                            }
-                        }
-                        Column {
-                            Text("Добавь первый цвет", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "Пипетка усредняет небольшой участок вокруг касания.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            } else {
-                targets.forEach { target ->
-                    val tracking = results.firstOrNull { it.id == target.id }
-                    Card(
-                        shape = RoundedCornerShape(22.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color.White)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(target.colorArgb))
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(target.name, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    "${hexColor(target.colorArgb)}  ·  ${if (tracking?.visible == true) "найден" else "поиск"}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (tracking?.visible == true) {
-                                Icon(
-                                    Icons.Default.CheckCircle,
-                                    contentDescription = "Объект найден",
-                                    tint = Color(0xFF16845D),
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            IconButton(onClick = { removeTarget(target.id) }) {
-                                Icon(
-                                    Icons.Default.DeleteOutline,
-                                    contentDescription = "Удалить цвет",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-                Button(
-                    onClick = {
-                        targets = emptyList()
-                        engine.setTargets(emptyList())
-                        results = emptyList()
-                        hint = "Список цветов очищен"
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFEDE7F6),
-                        contentColor = Color(0xFF4F378B)
-                    )
-                ) {
-                    Icon(Icons.Default.DeleteOutline, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Очистить все цвета")
-                }
-            }
-
-            Text(
-                "Обработка происходит на устройстве. Для более точного трекинга выбирай контрастный цвет и держи его в кадре.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(bottom = 10.dp)
+        } else {
+            SettingsPage(
+                modifier = Modifier.padding(padding),
+                settings = settings,
+                onChange = onSettingsChange,
+                onReset = { onSettingsChange(AppSettings()) }
             )
         }
     }
 }
 
 @Composable
-private fun Header(targetCount: Int, onFlipCamera: () -> Unit) {
+private fun CameraPage(
+    modifier: Modifier,
+    facing: Int,
+    lensOptions: List<CameraLensOption>,
+    selectedLens: CameraLensOption?,
+    cameraError: String?,
+    targetCount: Int,
+    targets: List<TrackSeed>,
+    results: List<TrackResult>,
+    fps: Float,
+    processingMs: Float,
+    settings: AppSettings,
+    hint: String,
+    onFacingChange: (Int) -> Unit,
+    onLensSelected: (CameraLensOption) -> Unit,
+    onFlipCamera: () -> Unit,
+    onPreviewReady: (PreviewView) -> Unit,
+    onTap: (Float, Float) -> Unit,
+    onRemove: (Long) -> Unit,
+    onClear: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                modifier = Modifier.size(48.dp),
+                shape = RoundedCornerShape(17.dp),
+                color = MaterialTheme.colorScheme.primaryContainer
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Default.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(25.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Searsher", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text(
+                    "LIVE COLOR TRACKER",
+                    style = MaterialTheme.typography.labelSmall,
+                    letterSpacing = 1.2.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(50)
+            ) {
+                Text(
+                    "30 FPS",
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+            IconButton(onClick = onOpenSettings) {
+                Icon(Icons.Default.Settings, contentDescription = "Настройки")
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(0.76f)
+                .clip(RoundedCornerShape(32.dp))
+                .background(Color(0xFF17151C))
+                .pointerInput(targets.size) {
+                    detectTapGestures { offset ->
+                        if (size.width > 0 && size.height > 0) {
+                            onTap(
+                                (offset.x / size.width).coerceIn(0f, 1f),
+                                (offset.y / size.height).coerceIn(0f, 1f)
+                            )
+                        }
+                    }
+                }
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { viewContext ->
+                    PreviewView(viewContext).apply {
+                        scaleType = PreviewView.ScaleType.FILL_CENTER
+                        implementationMode = PreviewView.ImplementationMode.PERFORMANCE
+                        onPreviewReady(this)
+                    }
+                },
+                update = { onPreviewReady(it) }
+            )
+
+            Canvas(Modifier.fillMaxSize()) {
+                targets.forEach { seed ->
+                    val result = results.firstOrNull { it.id == seed.id } ?: return@forEach
+                    if (!result.visible) return@forEach
+                    val tint = Color(seed.colorArgb)
+                    if (settings.showBoxes) {
+                        drawRoundRect(
+                            color = tint,
+                            topLeft = Offset(result.left * size.width, result.top * size.height),
+                            size = ComposeSize(
+                                ((result.right - result.left) * size.width).coerceAtLeast(1f),
+                                ((result.bottom - result.top) * size.height).coerceAtLeast(1f)
+                            ),
+                            cornerRadius = CornerRadius(14.dp.toPx()),
+                            style = Stroke(width = 2.5.dp.toPx())
+                        )
+                    }
+                    drawCircle(
+                        color = tint,
+                        radius = 8.dp.toPx(),
+                        center = Offset(result.centerX * size.width, result.centerY * size.height)
+                    )
+                    drawCircle(
+                        color = Color.White,
+                        radius = 2.5.dp.toPx(),
+                        center = Offset(result.centerX * size.width, result.centerY * size.height)
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(14.dp),
+                color = Color.Black.copy(alpha = 0.52f),
+                shape = RoundedCornerShape(50)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF64D99A)))
+                    Text("LIVE", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 1.sp)
+                }
+            }
+
+            if (targets.isEmpty()) {
+                Surface(
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(14.dp),
+                    color = Color.Black.copy(alpha = 0.58f),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text(
+                        "Коснись области нужного цвета",
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+
+            if (cameraError != null) {
+                Surface(
+                    modifier = Modifier.align(Alignment.Center).padding(20.dp),
+                    color = Color(0xFF302B35).copy(alpha = 0.94f),
+                    shape = RoundedCornerShape(22.dp)
+                ) {
+                    Text(
+                        cameraError,
+                        modifier = Modifier.padding(16.dp),
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
+        }
+
+        if (settings.showStats) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                MetricCard(
+                    modifier = Modifier.weight(1f),
+                    label = "Частота",
+                    value = if (fps > 0f) String.format(Locale.US, "%.1f FPS", fps) else "ожидание",
+                    icon = { Icon(Icons.Default.Speed, contentDescription = null) }
+                )
+                MetricCard(
+                    modifier = Modifier.weight(1f),
+                    label = "Анализ кадра",
+                    value = String.format(Locale.US, "%.1f мс", processingMs),
+                    icon = { Icon(Icons.Default.Visibility, contentDescription = null) }
+                )
+                MetricCard(
+                    modifier = Modifier.weight(1f),
+                    label = "Цели",
+                    value = "$targetCount / 12",
+                    icon = { Icon(Icons.Default.Palette, contentDescription = null) }
+                )
+            }
+        }
+
+        Text(hint, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+
+        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Text("Камера", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = facing == CameraSelector.LENS_FACING_BACK,
+                    onClick = { onFacingChange(CameraSelector.LENS_FACING_BACK) },
+                    label = { Text("Задняя") }
+                )
+                FilterChip(
+                    selected = facing == CameraSelector.LENS_FACING_FRONT,
+                    onClick = { onFacingChange(CameraSelector.LENS_FACING_FRONT) },
+                    label = { Text("Передняя") }
+                )
+                IconButton(onClick = onFlipCamera) {
+                    Icon(Icons.Default.SwitchCamera, contentDescription = "Переключить камеру")
+                }
+            }
+            Text("Физический объектив", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                lensOptions.forEach { lens ->
+                    FilterChip(
+                        selected = selectedLens?.key == lens.key,
+                        onClick = { onLensSelected(lens) },
+                        label = { Text(lens.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    )
+                }
+            }
+            if (facing == CameraSelector.LENS_FACING_BACK && lensOptions.none { it.label.contains("Ультраширик") }) {
+                Text(
+                    "HyperOS не раскрыла отдельный ультраширокий модуль через Camera2. Searsher ищет и физические камеры, и диапазон зума логической камеры.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Отслеживаемые цвета", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("До 12 цветовых целей одновременно", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (targets.isNotEmpty()) {
+                IconButton(onClick = onClear) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "Очистить все")
+                }
+            }
+        }
+
+        if (targets.isEmpty()) {
+            Card(
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(17.dp),
+                    horizontalArrangement = Arrangement.spacedBy(13.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        modifier = Modifier.size(44.dp),
+                        shape = RoundedCornerShape(15.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    Column {
+                        Text("Добавь первую цель", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Коснись цвета в окне камеры. Трекер будет искать его рядом с исходной точкой.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        } else {
+            targets.forEach { seed ->
+                val result = results.firstOrNull { it.id == seed.id }
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            Modifier.size(42.dp).clip(RoundedCornerShape(14.dp)).background(Color(seed.colorArgb))
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(seed.name, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "\${hexColor(seed.colorArgb)} · \${if (result?.visible == true) "найден" else "поиск"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (result?.visible == true) {
+                            Text(
+                                "\${(result.confidence * 100).toInt()}%",
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        IconButton(onClick = { onRemove(seed.id) }) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = "Удалить цвет")
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun MetricCard(
+    modifier: Modifier = Modifier,
+    label: String,
+    value: String,
+    icon: @Composable () -> Unit
+) {
+    Card(
+        modifier = modifier,
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+    ) {
+        Column(
+            modifier = Modifier.padding(11.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                icon()
+                Spacer(Modifier.width(5.dp))
+                Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            }
+            Text(value, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun SettingsPage(
+    modifier: Modifier,
+    settings: AppSettings,
+    onChange: (AppSettings) -> Unit,
+    onReset: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Настройки", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Text(
+                "Точная настройка трекинга и производительности",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
+
+        SettingsCard(
+            icon = { Icon(Icons.Default.Speed, contentDescription = null) },
+            title = "Производительность",
+            subtitle = "30 FPS · анализ каждого поступающего кадра"
+        ) {
+            Text("Детализация обработки", fontWeight = FontWeight.SemiBold)
+            Text(
+                when (settings.quality) {
+                    0 -> "Быстро · меньше вычислений, крупнее пиксели"
+                    1 -> "Сбалансировано · средняя нагрузка"
+                    else -> "Максимум · высокая детализация поиска"
+                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                FilterChip(
+                    selected = settings.quality == 0,
+                    onClick = { onChange(settings.copy(quality = 0)) },
+                    label = { Text("Быстро") }
+                )
+                FilterChip(
+                    selected = settings.quality == 1,
+                    onClick = { onChange(settings.copy(quality = 1)) },
+                    label = { Text("Баланс") }
+                )
+                FilterChip(
+                    selected = settings.quality == 2,
+                    onClick = { onChange(settings.copy(quality = 2)) },
+                    label = { Text("Максимум") }
+                )
+            }
+            Text(
+                "Максимум использует шаг 2 пикселя по входному кадру. Реальная частота зависит от камеры и текущей нагрузки телефона.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        SettingsCard(
+            icon = { Icon(Icons.Default.Palette, contentDescription = null) },
+            title = "Точность цвета",
+            subtitle = "Отсекаем похожие, но не те оттенки"
+        ) {
+            SettingSlider(
+                title = "Допуск оттенка",
+                valueText = "\${settings.hueTolerance.toInt()}°",
+                description = "Насколько может отличаться сам цветовой тон. Меньше — строже.",
+                value = settings.hueTolerance,
+                range = 2f..35f,
+                onValueChange = { onChange(settings.copy(hueTolerance = it)) }
+            )
+            SettingSlider(
+                title = "Допуск насыщенности",
+                valueText = String.format(Locale.US, "%.2f", settings.saturationTolerance),
+                description = "Помогает не путать яркий цвет с бледным или сероватым.",
+                value = settings.saturationTolerance,
+                range = 0.03f..0.50f,
+                onValueChange = { onChange(settings.copy(saturationTolerance = it)) }
+            )
+            SettingSlider(
+                title = "Погрешность освещения",
+                valueText = String.format(Locale.US, "%.2f EV", settings.lightingToleranceEv),
+                description = "Разрешённое изменение яркости при той же цветовой цели. Увеличь, если объект уходит в тень.",
+                value = settings.lightingToleranceEv,
+                range = 0f..1.8f,
+                onValueChange = { onChange(settings.copy(lightingToleranceEv = it)) }
+            )
+            SettingSlider(
+                title = "Минимальный размер области",
+                valueText = String.format(Locale.US, "%.3f%%", settings.minRegionPercent),
+                description = "Отбрасывает маленькие цветовые пятна и шум.",
+                value = settings.minRegionPercent,
+                range = 0.005f..0.20f,
+                onValueChange = { onChange(settings.copy(minRegionPercent = it)) }
+            )
+        }
+
+        SettingsCard(
+            icon = { Icon(Icons.Default.Visibility, contentDescription = null) },
+            title = "Плавность и поиск",
+            subtitle = "Как вести рамку и находить потерянный объект"
+        ) {
+            SettingSlider(
+                title = "Сглаживание движения",
+                valueText = "\${(settings.smoothing * 100).toInt()}%",
+                description = "Больше — плавнее, но с небольшим запаздыванием.",
+                value = settings.smoothing,
+                range = 0f..0.90f,
+                onValueChange = { onChange(settings.copy(smoothing = it)) }
+            )
+            SettingSlider(
+                title = "Радиус поиска",
+                valueText = "\${(settings.searchRadius * 100).toInt()}%",
+                description = "Размер области рядом с прошлой позицией, где ищется тот же цвет.",
+                value = settings.searchRadius,
+                range = 0.08f..0.50f,
+                onValueChange = { onChange(settings.copy(searchRadius = it)) }
+            )
+            SettingsSwitch(
+                title = "Автопоиск при потере",
+                description = "После нескольких неудачных кадров повторно ищет цвет по всему изображению.",
+                checked = settings.autoReacquire,
+                onCheckedChange = { onChange(settings.copy(autoReacquire = it)) }
+            )
+            SettingsSwitch(
+                title = "Показывать рамки",
+                description = "Рисовать контур области вместе с центральной меткой.",
+                checked = settings.showBoxes,
+                onCheckedChange = { onChange(settings.copy(showBoxes = it)) }
+            )
+            SettingsSwitch(
+                title = "Показывать FPS и время анализа",
+                description = "Выводить фактическую частоту поступающих кадров и длительность обработки.",
+                checked = settings.showStats,
+                onCheckedChange = { onChange(settings.copy(showStats = it)) }
+            )
+        }
+
+        SettingsCard(
+            icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+            title = "Внешний вид",
+            subtitle = "Динамическая палитра и оформление"
+        ) {
+            SettingsSwitch(
+                title = "Цвета обоев · Tonal Spot",
+                description = "Использовать системную палитру Android 12+ и цвета обоев телефона.",
+                checked = settings.dynamicColors,
+                onCheckedChange = { onChange(settings.copy(dynamicColors = it)) }
+            )
+            Text("Тема приложения", fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                FilterChip(selected = settings.themeMode == 0, onClick = { onChange(settings.copy(themeMode = 0)) }, label = { Text("Система") })
+                FilterChip(selected = settings.themeMode == 1, onClick = { onChange(settings.copy(themeMode = 1)) }, label = { Text("Светлая") })
+                FilterChip(selected = settings.themeMode == 2, onClick = { onChange(settings.copy(themeMode = 2)) }, label = { Text("Тёмная") })
+            }
+        }
+
+        Button(
+            onClick = onReset,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+        ) {
+            Icon(Icons.Default.Refresh, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("Сбросить настройки")
+        }
+
+        Text(
+            "Подсказка: начни с «Максимум», допуска оттенка 9°, насыщенности 0.18 и освещения 0.65 EV. Для очень контрастного объекта уменьши допуски.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun SettingsCard(
+    icon: @Composable () -> Unit,
+    title: String,
+    subtitle: String,
+    content: @Composable () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(28.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(17.dp),
+            verticalArrangement = Arrangement.spacedBy(13.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    modifier = Modifier.size(42.dp),
+                    shape = RoundedCornerShape(15.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        icon()
+                    }
+                }
+                Column {
+                    Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SettingSlider(
+    title: String,
+    valueText: String,
+    description: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+            Text(valueText, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+        }
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onValueChange,
+            valueRange = range
+        )
+        Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun SettingsSwitch(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Surface(
-            modifier = Modifier.size(48.dp),
-            shape = RoundedCornerShape(17.dp),
-            color = Color(0xFFEADDFF)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    Icons.Default.CameraAlt,
-                    contentDescription = null,
-                    tint = Color(0xFF6750A4),
-                    modifier = Modifier.size(25.dp)
-                )
-            }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, fontWeight = FontWeight.SemiBold)
+            Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text("Searsher", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Text(
-                "CAMERA COLOR TRACKER",
-                style = MaterialTheme.typography.labelSmall,
-                letterSpacing = 1.1.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Surface(
-            shape = RoundedCornerShape(50),
-            color = Color(0xFFE4F4EB)
-        ) {
-            Text(
-                "$targetCount актив.",
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                color = Color(0xFF176B4B),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-        IconButton(onClick = onFlipCamera) {
-            Icon(Icons.Default.SwitchCamera, contentDescription = "Сменить камеру")
-        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
+}
+
+private fun preferredFpsRange(context: Context, lens: CameraLensOption): Range<Int>? {
+    val cameraId = lens.logicalCameraId ?: return null
+    val manager = context.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+    val characteristics = runCatching { manager.getCameraCharacteristics(cameraId) }.getOrNull() ?: return null
+    val available = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+        ?: return null
+
+    return available.firstOrNull { it.lower == 30 && it.upper == 30 }
+        ?: available
+            .filter { it.lower <= 30 && it.upper >= 30 }
+            .minByOrNull { it.upper - it.lower }
 }
 
 private fun hexColor(color: Int): String =

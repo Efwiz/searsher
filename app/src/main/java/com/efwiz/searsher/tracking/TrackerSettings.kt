@@ -1,0 +1,77 @@
+package com.efwiz.searsher.tracking
+
+data class TrackerConfig(
+    val pixelStep: Int = 2,
+    val hueTolerance: Float = 9f,
+    val saturationTolerance: Float = 0.18f,
+    val lightingToleranceEv: Float = 0.65f,
+    val smoothing: Float = 0.56f,
+    val minRegionPixels: Int = 5,
+    val searchRadius: Float = 0.22f,
+    val reacquireAfterFrames: Int = 5,
+    val allowGlobalReacquire: Boolean = true
+)
+
+data class AppSettings(
+    val quality: Int = 2,
+    val hueTolerance: Float = 9f,
+    val saturationTolerance: Float = 0.18f,
+    val lightingToleranceEv: Float = 0.65f,
+    val smoothing: Float = 0.56f,
+    val minRegionPercent: Float = 0.018f,
+    val searchRadius: Float = 0.22f,
+    val autoReacquire: Boolean = true,
+    val showBoxes: Boolean = true,
+    val showStats: Boolean = true,
+    val dynamicColors: Boolean = true,
+    val themeMode: Int = 0
+) {
+    fun trackerConfig(): TrackerConfig = TrackerConfig(
+        pixelStep = when (quality.coerceIn(0, 2)) {
+            0 -> 5
+            1 -> 3
+            else -> 2
+        },
+        hueTolerance = hueTolerance.coerceIn(2f, 35f),
+        saturationTolerance = saturationTolerance.coerceIn(0.03f, 0.50f),
+        lightingToleranceEv = lightingToleranceEv.coerceIn(0f, 1.8f),
+        smoothing = smoothing.coerceIn(0f, 0.90f),
+        minRegionPixels = (minRegionPercent.coerceIn(0.005f, 0.20f) * 100f).toInt().coerceAtLeast(3),
+        searchRadius = searchRadius.coerceIn(0.08f, 0.50f),
+        allowGlobalReacquire = autoReacquire
+    )
+
+    fun save(preferences: android.content.SharedPreferences) {
+        preferences.edit()
+            .putInt("quality", quality)
+            .putFloat("hueTolerance", hueTolerance)
+            .putFloat("saturationTolerance", saturationTolerance)
+            .putFloat("lightingToleranceEv", lightingToleranceEv)
+            .putFloat("smoothing", smoothing)
+            .putFloat("minRegionPercent", minRegionPercent)
+            .putFloat("searchRadius", searchRadius)
+            .putBoolean("autoReacquire", autoReacquire)
+            .putBoolean("showBoxes", showBoxes)
+            .putBoolean("showStats", showStats)
+            .putBoolean("dynamicColors", dynamicColors)
+            .putInt("themeMode", themeMode)
+            .apply()
+    }
+
+    companion object {
+        fun load(preferences: android.content.SharedPreferences): AppSettings = AppSettings(
+            quality = preferences.getInt("quality", 2),
+            hueTolerance = preferences.getFloat("hueTolerance", 9f),
+            saturationTolerance = preferences.getFloat("saturationTolerance", 0.18f),
+            lightingToleranceEv = preferences.getFloat("lightingToleranceEv", 0.65f),
+            smoothing = preferences.getFloat("smoothing", 0.56f),
+            minRegionPercent = preferences.getFloat("minRegionPercent", 0.018f),
+            searchRadius = preferences.getFloat("searchRadius", 0.22f),
+            autoReacquire = preferences.getBoolean("autoReacquire", true),
+            showBoxes = preferences.getBoolean("showBoxes", true),
+            showStats = preferences.getBoolean("showStats", true),
+            dynamicColors = preferences.getBoolean("dynamicColors", true),
+            themeMode = preferences.getInt("themeMode", 0)
+        )
+    }
+}

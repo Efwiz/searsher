@@ -1,13 +1,15 @@
 package com.efwiz.searsher.tracking
 
-import android.graphics.Color as AndroidColor
 import androidx.camera.core.ImageProxy
+import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
-import java.util.concurrent.atomic.AtomicReference
 
 data class TrackSeed(
     val id: Long,
@@ -28,127 +30,410 @@ data class TrackResult(
     val top: Float,
     val right: Float,
     val bottom: Float,
-    val visible: Boolean
+    val visible: Boolean,
+    val confidence: Float
 )
 
-private data class RgbFrame(
+data class AnalysisSnapshot(
+    val results: List<TrackResult>,
+    val fps: Float,
+    val processingMs: Float
+)
+
+private data class HsvFrame(
     val width: Int,
     val height: Int,
-    val pixels: IntArray
+    val hue: ByteArray,
+    val saturation: ByteArray,
+    val value: ByteArray,
+    val red: ByteArray,
+    val green: ByteArray,
+    val blue: ByteArray
 ) {
     val count: Int get() = width * height
 }
 
-class ColorTrackingEngine {
-    private val seeds = AtomicReference<List<TrackSeed>>(emptyList())
-    @Volatile private var latestFrame: RgbFrame? = null
-    private val previousCenters = HashMap<Long, Pair<Float, Float>>()
+private data class Candidate(
+    val centerX: Float,
+    val centerY: Float,
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+    val count: Int,
+    val confidence: Float,
+    val score: Float
+)
 
-    fun setTargets(targets: List<TrackSeed>) {
-        seeds.set(targets.toList())
+private data class TrackMemory(
+    var x: Float,
+    var y: Float,
+    var lostFrames: Int = 0,
+    var confidence: Float = 1f
+)
+
+/**
+ * Single-threaded analyzer. Scratch arrays are retained and reused across frames;
+ * the only per-frame allocations are compact byte planes published to the pipette.
+ */
+class ColorTrackingEngine {
+    private val targets = AtomicReference<List<TrackSeed>>(emptyList())
+    private val latestFrame = AtomicReference<HsvFrame?>(null)
+    private val memories = HashMap<Long, TrackMemory>()
+
+    private var mask = ByteArray(0)
+    private var visited = IntArray(0)
+    private var queue = IntArray(0)
+    private var errorMap = FloatArray(0)
+    private var visitStamp = 1
+
+    private var lastFrameNs = 0L
+    private var smoothedFps = 0f
+
+    fun setTargets(value: List<TrackSeed>) {
+        targets.set(value.toList())
     }
 
     fun sampleAt(normalizedX: Float, normalizedY: Float): Int? {
-        val frame = latestFrame ?: return null
-        val cx = (normalizedX.coerceIn(0f, 1f) * (frame.width - 1)).toInt()
-        val cy = (normalizedY.coerceIn(0f, 1f) * (frame.height - 1)).toInt()
-        val radius = 2
+        val frame = latestFrame.get() ?: return null
+        val centerX = (normalizedX.coerceIn(0f, 1f) * (frame.width - 1)).toInt()
+        val centerY = (normalizedY.coerceIn(0f, 1f) * (frame.height - 1)).toInt()
+
         var red = 0
         var green = 0
         var blue = 0
-        var samples = 0
-
-        for (y in max(0, cy - radius)..min(frame.height - 1, cy + radius)) {
-            for (x in max(0, cx - radius)..min(frame.width - 1, cx + radius)) {
-                val color = frame.pixels[y * frame.width + x]
-                red += AndroidColor.red(color)
-                green += AndroidColor.green(color)
-                blue += AndroidColor.blue(color)
-                samples++
+        var count = 0
+        for (dy in -2..2) {
+            val y = centerY + dy
+            if (y !in 0 until frame.height) continue
+            for (dx in -2..2) {
+                val x = centerX + dx
+                if (x !in 0 until frame.width) continue
+                val index = y * frame.width + x
+                red += frame.red[index].toInt() and 0xff
+                green += frame.green[index].toInt() and 0xff
+                blue += frame.blue[index].toInt() and 0xff
+                count++
             }
         }
-        if (samples == 0) return null
-        return AndroidColor.rgb(red / samples, green / samples, blue / samples)
+        if (count == 0) return null
+        return android.graphics.Color.rgb(red / count, green / count, blue / count)
     }
 
-    fun analyze(image: ImageProxy, mirrorX: Boolean): List<TrackResult> {
-        val frame = buildFrame(image, mirrorX) ?: return emptyList()
-        latestFrame = frame
+    fun analyze(
+        image: ImageProxy,
+        mirrorX: Boolean,
+        config: TrackerConfig
+    ): AnalysisSnapshot {
+        val startNs = System.nanoTime()
+        val frame = buildFrame(image, mirrorX, config.pixelStep) ?: return AnalysisSnapshot(emptyList(), 0f, 0f)
+        latestFrame.set(frame)
+        ensureScratch(frame.count)
 
-        val activeTargets = seeds.get()
-        if (activeTargets.isEmpty()) {
-            previousCenters.clear()
-            return emptyList()
+        val nowNs = System.nanoTime()
+        if (lastFrameNs != 0L) {
+            val instantFps = (1_000_000_000f / (nowNs - lastFrameNs).coerceAtLeast(1L)).coerceIn(0f, 120f)
+            smoothedFps = if (smoothedFps == 0f) instantFps else smoothedFps * 0.78f + instantFps * 0.22f
         }
+        lastFrameNs = nowNs
 
+        val activeTargets = targets.get()
         val activeIds = activeTargets.mapTo(HashSet()) { it.id }
-        previousCenters.keys.retainAll(activeIds)
+        memories.keys.retainAll(activeIds)
 
-        return activeTargets.map { seed ->
-            val previous = previousCenters[seed.id] ?: (seed.startX to seed.startY)
-            val detected = locateColor(frame, seed, previous)
-            if (detected.visible) {
-                previousCenters[seed.id] = detected.centerX to detected.centerY
+        val results = ArrayList<TrackResult>(activeTargets.size)
+        for (seed in activeTargets) {
+            val memory = memories.getOrPut(seed.id) {
+                TrackMemory(seed.startX.coerceIn(0f, 1f), seed.startY.coerceIn(0f, 1f))
             }
-            detected
+
+            val local = findCandidate(
+                frame = frame,
+                seed = seed,
+                previousX = memory.x,
+                previousY = memory.y,
+                config = config,
+                roiOnly = true,
+                maximumDistance = config.searchRadius * 1.65f
+            )
+
+            var candidate = local
+            if (candidate == null && config.allowGlobalReacquire &&
+                memory.lostFrames >= config.reacquireAfterFrames
+            ) {
+                candidate = findCandidate(
+                    frame = frame,
+                    seed = seed,
+                    previousX = memory.x,
+                    previousY = memory.y,
+                    config = config,
+                    roiOnly = false,
+                    maximumDistance = 0.58f
+                )
+            }
+
+            if (candidate == null) {
+                memory.lostFrames++
+                results += TrackResult(
+                    id = seed.id,
+                    centerX = memory.x,
+                    centerY = memory.y,
+                    left = (memory.x - 0.018f).coerceIn(0f, 1f),
+                    top = (memory.y - 0.018f).coerceIn(0f, 1f),
+                    right = (memory.x + 0.018f).coerceIn(0f, 1f),
+                    bottom = (memory.y + 0.018f).coerceIn(0f, 1f),
+                    visible = false,
+                    confidence = 0f
+                )
+                continue
+            }
+
+            memory.lostFrames = 0
+            memory.confidence = candidate.confidence
+            val alpha = (1f - config.smoothing.coerceIn(0f, 0.90f)).coerceIn(0.08f, 1f)
+            memory.x += (candidate.centerX - memory.x) * alpha
+            memory.y += (candidate.centerY - memory.y) * alpha
+
+            val pad = 1f / max(1, frame.width.coerceAtMost(frame.height))
+            results += TrackResult(
+                id = seed.id,
+                centerX = memory.x,
+                centerY = memory.y,
+                left = (candidate.left.toFloat() / frame.width - pad).coerceIn(0f, 1f),
+                top = (candidate.top.toFloat() / frame.height - pad).coerceIn(0f, 1f),
+                right = ((candidate.right + 1f) / frame.width + pad).coerceIn(0f, 1f),
+                bottom = ((candidate.bottom + 1f) / frame.height + pad).coerceIn(0f, 1f),
+                visible = true,
+                confidence = candidate.confidence
+            )
         }
+
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000f
+        return AnalysisSnapshot(results, smoothedFps, elapsedMs)
     }
 
-    private fun buildFrame(image: ImageProxy, mirrorX: Boolean): RgbFrame? {
-        val source = image.image ?: return null
-        if (source.planes.size < 3) return null
+    private fun ensureScratch(count: Int) {
+        if (mask.size >= count) return
+        mask = ByteArray(count)
+        visited = IntArray(count)
+        queue = IntArray(count)
+        errorMap = FloatArray(count)
+    }
 
-        val rotation = image.imageInfo.rotationDegrees
+    private fun findCandidate(
+        frame: HsvFrame,
+        seed: TrackSeed,
+        previousX: Float,
+        previousY: Float,
+        config: TrackerConfig,
+        roiOnly: Boolean,
+        maximumDistance: Float
+    ): Candidate? {
+        val radiusX = if (roiOnly) max(5, (frame.width * config.searchRadius).toInt()) else frame.width
+        val radiusY = if (roiOnly) max(5, (frame.height * config.searchRadius).toInt()) else frame.height
+        val centerGridX = (previousX * (frame.width - 1)).toInt()
+        val centerGridY = (previousY * (frame.height - 1)).toInt()
+        val left = if (roiOnly) max(0, centerGridX - radiusX) else 0
+        val right = if (roiOnly) min(frame.width - 1, centerGridX + radiusX) else frame.width - 1
+        val top = if (roiOnly) max(0, centerGridY - radiusY) else 0
+        val bottom = if (roiOnly) min(frame.height - 1, centerGridY + radiusY) else frame.height - 1
+
+        val total = frame.count
+        mask.fill(0, 0, total)
+        for (y in top..bottom) {
+            var index = y * frame.width + left
+            for (x in left..right) {
+                val error = colorMatchError(
+                    targetHue = seed.hue,
+                    targetSaturation = seed.saturation,
+                    targetValue = seed.value,
+                    sampleHue = (frame.hue[index].toInt() and 0xff) * (360f / 255f),
+                    sampleSaturation = (frame.saturation[index].toInt() and 0xff) / 255f,
+                    sampleValue = (frame.value[index].toInt() and 0xff) / 255f,
+                    hueTolerance = config.hueTolerance,
+                    saturationTolerance = config.saturationTolerance,
+                    lightingToleranceEv = config.lightingToleranceEv
+                )
+                if (error <= 1f) {
+                    mask[index] = 1
+                    errorMap[index] = error
+                }
+                index++
+            }
+        }
+
+        visitStamp++
+        if (visitStamp == Int.MAX_VALUE) {
+            visited.fill(0)
+            visitStamp = 1
+        }
+
+        var best: Candidate? = null
+        val minimumPixels = max(config.minRegionPixels, (total * 0.00006f).toInt())
+        val maximumPixels = (total * 0.28f).toInt()
+
+        for (startY in top..bottom) {
+            var start = startY * frame.width + left
+            for (startX in left..right) {
+                if (mask[start].toInt() == 0 || visited[start] == visitStamp) {
+                    start++
+                    continue
+                }
+
+                var head = 0
+                var tail = 0
+                queue[tail++] = start
+                visited[start] = visitStamp
+
+                var sumX = 0L
+                var sumY = 0L
+                var errorSum = 0f
+                var minX = frame.width
+                var minY = frame.height
+                var maxX = 0
+                var maxY = 0
+
+                while (head < tail) {
+                    val current = queue[head++]
+                    val x = current % frame.width
+                    val y = current / frame.width
+                    sumX += x
+                    sumY += y
+                    errorSum += errorMap[current]
+                    minX = min(minX, x)
+                    minY = min(minY, y)
+                    maxX = max(maxX, x)
+                    maxY = max(maxY, y)
+
+                    if (x > left) tail = enqueue(current - 1, mask, visited, queue, tail)
+                    if (x < right) tail = enqueue(current + 1, mask, visited, queue, tail)
+                    if (y > top) tail = enqueue(current - frame.width, mask, visited, queue, tail)
+                    if (y < bottom) tail = enqueue(current + frame.width, mask, visited, queue, tail)
+                }
+
+                if (tail >= minimumPixels && tail <= maximumPixels) {
+                    val cx = sumX.toFloat() / tail / max(1, frame.width - 1)
+                    val cy = sumY.toFloat() / tail / max(1, frame.height - 1)
+                    val dx = cx - previousX
+                    val dy = cy - previousY
+                    val distance = sqrt(dx * dx + dy * dy)
+                    val confidence = (1f - errorSum / tail).coerceIn(0f, 1f)
+                    if (distance <= maximumDistance && confidence >= 0.52f) {
+                        val score = sqrt(tail.toFloat()) * confidence * exp(-distance * 8f)
+                        if (best == null || score > best.score) {
+                            best = Candidate(
+                                centerX = cx,
+                                centerY = cy,
+                                left = minX,
+                                top = minY,
+                                right = maxX,
+                                bottom = maxY,
+                                count = tail,
+                                confidence = confidence,
+                                score = score
+                            )
+                        }
+                    }
+                }
+                start++
+            }
+        }
+        return best
+    }
+
+    private fun enqueue(
+        index: Int,
+        pixels: ByteArray,
+        marks: IntArray,
+        workQueue: IntArray,
+        tail: Int
+    ): Int {
+        if (pixels[index].toInt() != 0 && marks[index] != visitStamp) {
+            marks[index] = visitStamp
+            workQueue[tail] = index
+            return tail + 1
+        }
+        return tail
+    }
+
+    private fun buildFrame(image: ImageProxy, mirrorX: Boolean, step: Int): HsvFrame? {
+        if (image.format != android.graphics.ImageFormat.YUV_420_888) return null
+        if (image.planes.size < 3) return null
+        val source = image.image ?: return null
+
         val sourceWidth = image.width
         val sourceHeight = image.height
+        val rotation = image.imageInfo.rotationDegrees
         val displayWidth = if (rotation == 90 || rotation == 270) sourceHeight else sourceWidth
         val displayHeight = if (rotation == 90 || rotation == 270) sourceWidth else sourceHeight
-        val step = 4
-        val gridWidth = max(1, ceil(displayWidth / step.toFloat()).toInt())
-        val gridHeight = max(1, ceil(displayHeight / step.toFloat()).toInt())
+        val pixelStep = step.coerceIn(2, 8)
+        val gridWidth = max(1, ceil(displayWidth / pixelStep.toFloat()).toInt())
+        val gridHeight = max(1, ceil(displayHeight / pixelStep.toFloat()).toInt())
+        val count = gridWidth * gridHeight
 
-        val yPlane = source.planes[0]
-        val uPlane = source.planes[1]
-        val vPlane = source.planes[2]
+        val yPlane = image.planes[0]
+        val uPlane = image.planes[1]
+        val vPlane = image.planes[2]
         val yBuffer = yPlane.buffer
         val uBuffer = uPlane.buffer
         val vBuffer = vPlane.buffer
-        val pixels = IntArray(gridWidth * gridHeight)
+        val hue = ByteArray(count)
+        val saturation = ByteArray(count)
+        val value = ByteArray(count)
+        val redPlane = ByteArray(count)
+        val greenPlane = ByteArray(count)
+        val bluePlane = ByteArray(count)
 
         for (gy in 0 until gridHeight) {
-            val displayY = min(displayHeight - 1, gy * step + step / 2)
+            val displayY = min(displayHeight - 1, gy * pixelStep + pixelStep / 2)
             for (gx in 0 until gridWidth) {
-                var displayX = min(displayWidth - 1, gx * step + step / 2)
+                var displayX = min(displayWidth - 1, gx * pixelStep + pixelStep / 2)
                 if (mirrorX) displayX = displayWidth - 1 - displayX
 
-                val raw = displayToRaw(
-                    displayX, displayY,
-                    sourceWidth, sourceHeight,
-                    rotation
-                )
+                val raw = displayToRaw(displayX, displayY, sourceWidth, sourceHeight, rotation)
                 val rawX = raw.first.coerceIn(0, sourceWidth - 1)
                 val rawY = raw.second.coerceIn(0, sourceHeight - 1)
 
-                val yIndex = rawY * yPlane.rowStride + rawX * yPlane.pixelStride
+                val yIndex = (rawY * yPlane.rowStride + rawX * yPlane.pixelStride).coerceIn(0, yBuffer.limit() - 1)
                 val uvX = rawX / 2
                 val uvY = rawY / 2
-                val uIndex = uvY * uPlane.rowStride + uvX * uPlane.pixelStride
-                val vIndex = uvY * vPlane.rowStride + uvX * vPlane.pixelStride
+                val uIndex = (uvY * uPlane.rowStride + uvX * uPlane.pixelStride).coerceIn(0, uBuffer.limit() - 1)
+                val vIndex = (uvY * vPlane.rowStride + uvX * vPlane.pixelStride).coerceIn(0, vBuffer.limit() - 1)
 
-                val yy = (yBuffer.get(yIndex).toInt() and 0xff).toFloat()
-                val uu = (uBuffer.get(uIndex).toInt() and 0xff).toFloat() - 128f
-                val vv = (vBuffer.get(vIndex).toInt() and 0xff).toFloat() - 128f
-                val c = max(0f, yy - 16f)
+                val yy = (yBuffer.get(yIndex).toInt() and 0xff) - 16
+                val uu = (uBuffer.get(uIndex).toInt() and 0xff) - 128
+                val vv = (vBuffer.get(vIndex).toInt() and 0xff) - 128
+                val luminance = max(0, yy)
 
-                val red = (1.164f * c + 1.596f * vv).toInt().coerceIn(0, 255)
-                val green = (1.164f * c - 0.392f * uu - 0.813f * vv).toInt().coerceIn(0, 255)
-                val blue = (1.164f * c + 2.017f * uu).toInt().coerceIn(0, 255)
+                val r = ((298 * luminance + 409 * vv + 128) shr 8).coerceIn(0, 255)
+                val g = ((298 * luminance - 100 * uu - 208 * vv + 128) shr 8).coerceIn(0, 255)
+                val b = ((298 * luminance + 516 * uu + 128) shr 8).coerceIn(0, 255)
+                val index = gy * gridWidth + gx
 
-                pixels[gy * gridWidth + gx] = AndroidColor.rgb(red, green, blue)
+                redPlane[index] = r.toByte()
+                greenPlane[index] = g.toByte()
+                bluePlane[index] = b.toByte()
+
+                val maximum = max(r, max(g, b))
+                val minimum = min(r, min(g, b))
+                val delta = maximum - minimum
+                var hueDegrees = 0f
+                if (delta != 0) {
+                    hueDegrees = when (maximum) {
+                        r -> 60f * (((g - b).toFloat() / delta) % 6f)
+                        g -> 60f * ((b - r).toFloat() / delta + 2f)
+                        else -> 60f * ((r - g).toFloat() / delta + 4f)
+                    }
+                    if (hueDegrees < 0f) hueDegrees += 360f
+                }
+                val sat = if (maximum == 0) 0f else delta.toFloat() / maximum
+                hue[index] = (hueDegrees * (255f / 360f)).toInt().coerceIn(0, 255).toByte()
+                saturation[index] = (sat * 255f).toInt().coerceIn(0, 255).toByte()
+                value[index] = maximum.toByte()
             }
         }
 
-        return RgbFrame(gridWidth, gridHeight, pixels)
+        return HsvFrame(gridWidth, gridHeight, hue, saturation, value, redPlane, greenPlane, bluePlane)
     }
 
     private fun displayToRaw(
@@ -163,137 +448,46 @@ class ColorTrackingEngine {
         270 -> (sourceWidth - 1 - y) to x
         else -> x to y
     }
+}
 
-    private fun locateColor(
-        frame: RgbFrame,
-        seed: TrackSeed,
-        previous: Pair<Float, Float>
-    ): TrackResult {
-        val total = frame.count
-        val mask = BooleanArray(total)
-        val hsv = FloatArray(3)
+/**
+ * Returns a normalized color error. Values <= 1 pass the configured thresholds.
+ * Brightness uses EV/stops, while hue and chroma keep the identity of the color stable.
+ */
+internal fun colorMatchError(
+    targetHue: Float,
+    targetSaturation: Float,
+    targetValue: Float,
+    sampleHue: Float,
+    sampleSaturation: Float,
+    sampleValue: Float,
+    hueTolerance: Float,
+    saturationTolerance: Float,
+    lightingToleranceEv: Float
+): Float {
+    val hueDeltaRaw = abs(targetHue - sampleHue) % 360f
+    val hueDelta = min(hueDeltaRaw, 360f - hueDeltaRaw)
+    val hueLimit = hueTolerance.coerceAtLeast(1f)
+    val saturationLimit = saturationTolerance.coerceAtLeast(0.025f)
+    val lightLimit = lightingToleranceEv.coerceAtLeast(0.035f)
 
-        for (index in 0 until total) {
-            AndroidColor.colorToHSV(frame.pixels[index], hsv)
-            val hueDifference = hueDistance(hsv[0], seed.hue)
-            val saturationDifference = abs(hsv[1] - seed.saturation)
-            val valueDifference = abs(hsv[2] - seed.value)
-
-            val hueMatches = seed.saturation < 0.16f || hueDifference <= 20f
-            val saturationMatches = seed.saturation < 0.16f || saturationDifference <= 0.38f
-            val valueMatches = valueDifference <= 0.42f
-            mask[index] = hueMatches && saturationMatches && valueMatches
-        }
-
-        val visited = BooleanArray(total)
-        val queue = IntArray(total)
-        var bestScore = 0f
-        var bestCount = 0
-        var bestX = 0f
-        var bestY = 0f
-        var bestLeft = 0
-        var bestTop = 0
-        var bestRight = 0
-        var bestBottom = 0
-        val previousX = previous.first.coerceIn(0f, 1f)
-        val previousY = previous.second.coerceIn(0f, 1f)
-
-        for (start in 0 until total) {
-            if (!mask[start] || visited[start]) continue
-
-            var head = 0
-            var tail = 0
-            queue[tail++] = start
-            visited[start] = true
-            var sumX = 0L
-            var sumY = 0L
-            var minX = frame.width
-            var minY = frame.height
-            var maxX = 0
-            var maxY = 0
-
-            while (head < tail) {
-                val current = queue[head++]
-                val x = current % frame.width
-                val y = current / frame.width
-                sumX += x
-                sumY += y
-                minX = min(minX, x)
-                minY = min(minY, y)
-                maxX = max(maxX, x)
-                maxY = max(maxY, y)
-
-                if (x > 0) addNeighbor(current - 1, mask, visited, queue, tail).also { tail = it }
-                if (x + 1 < frame.width) addNeighbor(current + 1, mask, visited, queue, tail).also { tail = it }
-                if (y > 0) addNeighbor(current - frame.width, mask, visited, queue, tail).also { tail = it }
-                if (y + 1 < frame.height) addNeighbor(current + frame.width, mask, visited, queue, tail).also { tail = it }
-            }
-
-            val count = tail
-            if (count < 3 || count > total * 0.22f) continue
-
-            val centerX = (sumX.toFloat() / count / max(1, frame.width - 1)).coerceIn(0f, 1f)
-            val centerY = (sumY.toFloat() / count / max(1, frame.height - 1)).coerceIn(0f, 1f)
-            val dx = centerX - previousX
-            val dy = centerY - previousY
-            val distance = sqrt(dx * dx + dy * dy)
-            if (distance > 0.48f) continue
-
-            val score = count / (1f + distance * 10f)
-            if (score > bestScore) {
-                bestScore = score
-                bestCount = count
-                bestX = centerX
-                bestY = centerY
-                bestLeft = minX
-                bestTop = minY
-                bestRight = maxX
-                bestBottom = maxY
-            }
-        }
-
-        if (bestCount == 0) {
-            return TrackResult(
-                seed.id, previousX, previousY,
-                previousX - 0.018f, previousY - 0.018f,
-                previousX + 0.018f, previousY + 0.018f,
-                false
-            )
-        }
-
-        val smoothX = previousX * 0.58f + bestX * 0.42f
-        val smoothY = previousY * 0.58f + bestY * 0.42f
-        val padX = 0.012f
-        val padY = 0.012f
-        return TrackResult(
-            id = seed.id,
-            centerX = smoothX,
-            centerY = smoothY,
-            left = (bestLeft.toFloat() / frame.width - padX).coerceIn(0f, 1f),
-            top = (bestTop.toFloat() / frame.height - padY).coerceIn(0f, 1f),
-            right = ((bestRight + 1f) / frame.width + padX).coerceIn(0f, 1f),
-            bottom = ((bestBottom + 1f) / frame.height + padY).coerceIn(0f, 1f),
-            visible = true
-        )
+    val hueError = if (targetSaturation < 0.09f && sampleSaturation < 0.15f) {
+        0f
+    } else {
+        hueDelta / hueLimit
     }
+    val saturationError = abs(targetSaturation - sampleSaturation) / saturationLimit
+    val targetBrightness = (targetValue.coerceIn(0f, 1f) + 0.025f)
+    val sampleBrightness = (sampleValue.coerceIn(0f, 1f) + 0.025f)
+    val lightErrorEv = abs(ln(sampleBrightness / targetBrightness) / ln(2f))
+    val lightError = lightErrorEv / lightLimit
 
-    private fun addNeighbor(
-        index: Int,
-        mask: BooleanArray,
-        visited: BooleanArray,
-        queue: IntArray,
-        tail: Int
-    ): Int {
-        if (mask[index] && !visited[index]) {
-            visited[index] = true
-            queue[tail] = index
-            return tail + 1
-        }
-        return tail
+    if (hueError > 1f || saturationError > 1f || lightError > 1f || sampleValue < 0.035f) {
+        return 2f + max(hueError, max(saturationError, lightError))
     }
-
-    private fun hueDistance(a: Float, b: Float): Float {
-        val difference = abs(a - b) % 360f
-        return min(difference, 360f - difference)
-    }
+    return sqrt(
+        hueError * hueError * 0.52f +
+            saturationError * saturationError * 0.28f +
+            lightError * lightError * 0.20f
+    )
 }
