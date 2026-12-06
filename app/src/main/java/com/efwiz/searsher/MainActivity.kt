@@ -278,7 +278,9 @@ private fun HandTrackerScreen(
         val analysisBuilder = ImageAnalysis.Builder()
             .setTargetResolution(Size(settings.inputWidth, settings.inputHeight))
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+            // Keep CameraX's native YUV_420_888 output. MediaPipe MediaImageBuilder
+            // supports its per-plane row/pixel strides; RGBA Image buffers can be padded
+            // by the camera HAL and fail MediaPipe's packed-buffer size check.
 
         val fpsRange = preferredFpsRange(context, isFrontCamera, settings.request60Fps)
         captureModeLabel = when {
